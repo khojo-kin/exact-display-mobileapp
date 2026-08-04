@@ -52,6 +52,7 @@ export default function NewCommunityScreen() {
       name: trimmedName,
       description: trimmedDescription || null,
       member_count: 1,
+      created_by: userId,
     };
 
     const withSlugPayload = {
@@ -62,15 +63,27 @@ export default function NewCommunityScreen() {
     try {
       // Try with slug first for schemas that require it, fallback when slug doesn't exist.
       let insertError: any = null;
+      let communityId: string | null = null;
       const firstTry = await supabase.from("communities").insert(withSlugPayload).select("id").single();
       if (firstTry.error && /column .*slug|slug/i.test(firstTry.error.message ?? "")) {
         const secondTry = await supabase.from("communities").insert(basePayload).select("id").single();
         insertError = secondTry.error;
+        communityId = secondTry.data?.id ?? null;
       } else {
         insertError = firstTry.error;
+        communityId = firstTry.data?.id ?? null;
       }
 
       if (insertError) throw insertError;
+
+      if (communityId) {
+        const { error: membershipError } = await supabase.from("community_members").upsert({
+          community_id: communityId,
+          user_id: userId,
+          role: "admin",
+        }, { onConflict: "community_id,user_id" });
+        if (membershipError) throw membershipError;
+      }
 
       router.back();
     } catch (error: any) {

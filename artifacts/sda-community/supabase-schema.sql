@@ -77,8 +77,33 @@ CREATE TABLE IF NOT EXISTS follows (
   created_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (follower_id, following_id)
 );
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'follows_not_self_check') THEN
+    ALTER TABLE follows ADD CONSTRAINT follows_not_self_check CHECK (follower_id <> following_id);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS follows_follower_idx  ON follows(follower_id);
 CREATE INDEX IF NOT EXISTS follows_following_idx ON follows(following_id);
+
+CREATE OR REPLACE FUNCTION sync_follow_profile_counts()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP <> 'DELETE' THEN
+    UPDATE profiles SET following_count = (SELECT count(*) FROM follows WHERE follower_id = NEW.follower_id) WHERE id = NEW.follower_id;
+    UPDATE profiles SET follower_count = (SELECT count(*) FROM follows WHERE following_id = NEW.following_id) WHERE id = NEW.following_id;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    UPDATE profiles SET following_count = (SELECT count(*) FROM follows WHERE follower_id = OLD.follower_id) WHERE id = OLD.follower_id;
+    UPDATE profiles SET follower_count = (SELECT count(*) FROM follows WHERE following_id = OLD.following_id) WHERE id = OLD.following_id;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS sync_follow_counts ON follows;
+CREATE TRIGGER sync_follow_counts AFTER INSERT OR UPDATE OR DELETE ON follows
+  FOR EACH ROW EXECUTE FUNCTION sync_follow_profile_counts();
 
 
 -- ── posts ─────────────────────────────────────────────────────
@@ -92,9 +117,17 @@ CREATE TABLE IF NOT EXISTS posts (
   comment_count integer NOT NULL DEFAULT 0,
   share_count integer NOT NULL DEFAULT 0,
   is_pinned   boolean NOT NULL DEFAULT false,
+  audience    text NOT NULL DEFAULT 'everyone' CHECK (audience IN ('everyone','followers','community')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS audience text NOT NULL DEFAULT 'everyone';
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'posts_audience_check') THEN
+    ALTER TABLE posts ADD CONSTRAINT posts_audience_check CHECK (audience IN ('everyone','followers','community'));
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS posts_user_idx ON posts(user_id);
 CREATE INDEX IF NOT EXISTS posts_created_idx ON posts(created_at DESC);
 
@@ -218,6 +251,43 @@ CREATE TABLE IF NOT EXISTS community_members (
   joined_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (community_id, user_id)
 );
+
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS community_id uuid REFERENCES communities(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS posts_community_idx ON posts(community_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION sync_community_member_count()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP <> 'DELETE' THEN
+    UPDATE communities SET member_count = (SELECT count(*) FROM community_members WHERE community_id = NEW.community_id) WHERE id = NEW.community_id;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    UPDATE communities SET member_count = (SELECT count(*) FROM community_members WHERE community_id = OLD.community_id) WHERE id = OLD.community_id;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS sync_community_members ON community_members;
+CREATE TRIGGER sync_community_members AFTER INSERT OR UPDATE OR DELETE ON community_members
+  FOR EACH ROW EXECUTE FUNCTION sync_community_member_count();
+
+CREATE OR REPLACE FUNCTION sync_profile_post_count()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP <> 'DELETE' THEN
+    UPDATE profiles SET post_count = (SELECT count(*) FROM posts WHERE user_id = NEW.user_id) WHERE id = NEW.user_id;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    UPDATE profiles SET post_count = (SELECT count(*) FROM posts WHERE user_id = OLD.user_id) WHERE id = OLD.user_id;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS sync_profile_posts ON posts;
+CREATE TRIGGER sync_profile_posts AFTER INSERT OR UPDATE OR DELETE ON posts
+  FOR EACH ROW EXECUTE FUNCTION sync_profile_post_count();
 
 
 -- ── stories ───────────────────────────────────────────────────

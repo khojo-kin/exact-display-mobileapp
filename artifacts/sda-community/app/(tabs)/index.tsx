@@ -27,6 +27,9 @@ import { useVideoPosts } from "@/hooks/useVideoPosts";
 import { useTheme } from "@/hooks/useTheme";
 import { supabase } from "@/lib/supabase";
 import { fetchRecentPosts, togglePostLike } from "@/lib/posts";
+import { fetchSuggestedProfiles, type AppProfile } from "@/lib/profiles";
+import { followUser, getFollowingIds, unfollowUser } from "@/lib/follows";
+import { PostVideo } from "@/components/PostVideo";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
 
@@ -107,6 +110,7 @@ function VerseOfTheDayCard({ onShare }: { onShare: () => void }) {
 
 interface CommunityPost {
   id: string;
+  authorId: string;
   author: string;
   authorAvatarUrl?: string;
   role?: string;
@@ -123,6 +127,7 @@ interface CommunityPost {
   liked: boolean;
   saved: boolean;
   commentsPreview?: { author: string; text: string }[];
+  isOwnPost: boolean;
 }
 
 type FeedItem =
@@ -142,17 +147,6 @@ const QUICK_ACTIONS = [
 ] as const;
 
 const COMMUNITY_POSTS: CommunityPost[] = [];
-
-const SUGGESTED_PEOPLE = [
-  { id: "sp1", name: "Pastor James Osei", role: "Pastor", color: "#3B5BDB", verified: true },
-  { id: "sp2", name: "Elder Ruth Nakamura", role: "Elder", color: "#B8860B", verified: true },
-  { id: "sp3", name: "Abigail Owusu", role: "Member", color: "#8B3A8B", verified: false },
-  { id: "sp4", name: "Emmanuel Darko", role: "Deacon", color: "#C85200", verified: false },
-  { id: "sp5", name: "Naomi Asante", role: "Youth Leader", color: "#0E7B5B", verified: false },
-];
-
-const SUGGESTED_SHORTS: { id: string; creator: string; title: string; color: string }[] = [];
-
 
 const AVATAR_COLORS: Record<string, string> = {
   "Pastor James Osei": "#3B5BDB",
@@ -276,11 +270,18 @@ function QuickActions() {
   );
 }
 
-function SuggestedPeopleBanner() {
-  const [followed, setFollowed] = useState<Set<string>>(new Set());
+function SuggestedPeopleBanner({
+  people,
+  followedIds,
+  onToggleFollow,
+}: {
+  people: AppProfile[];
+  followedIds: Set<string>;
+  onToggleFollow: (profile: AppProfile) => void;
+}) {
   const [dismissed, setDismissed] = useState(false);
 
-  if (dismissed) return null;
+  if (dismissed || people.length === 0) return null;
 
   return (
     <View style={styles.suggestBanner}>
@@ -294,32 +295,27 @@ function SuggestedPeopleBanner() {
         </TouchableOpacity>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.suggestScroll}>
-        {SUGGESTED_PEOPLE.map((person) => {
-          const initials = person.name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase();
-          const isFollowed = followed.has(person.id);
+        {people.map((person) => {
+          const initials = person.fullName.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase();
+          const isFollowed = followedIds.has(person.id);
           return (
             <TouchableOpacity
               key={person.id}
               style={styles.personCard}
-              onPress={() => router.push({ pathname: "/user-profile", params: { name: person.name } })}
+              onPress={() => router.push({ pathname: "/user-profile", params: { id: person.id } })}
             >
-              <View style={[styles.personAvatar, { backgroundColor: person.color }]}>
-                <Text style={styles.personAvatarText}>{initials}</Text>
+              <View style={[styles.personAvatar, { backgroundColor: "#4A6741" }]}>
+                {person.avatarUrl ? <Image source={{ uri: person.avatarUrl }} style={styles.personAvatarImage} /> : <Text style={styles.personAvatarText}>{initials}</Text>}
               </View>
               <View style={styles.personNameRow}>
-                <Text style={styles.personName} numberOfLines={1}>{person.name.split(" ")[0]}</Text>
-                {person.verified && <Ionicons name="checkmark-circle" size={11} color="#0E7B5B" />}
+                <Text style={styles.personName} numberOfLines={1}>{person.fullName.split(" ")[0]}</Text>
+                {person.isVerified && <Ionicons name="checkmark-circle" size={11} color="#0E7B5B" />}
               </View>
               <TouchableOpacity
                 style={[styles.followBtn, isFollowed && styles.followBtnActive]}
                 onPress={() => {
                   Haptics.selectionAsync();
-                  setFollowed((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(person.id)) next.delete(person.id);
-                    else next.add(person.id);
-                    return next;
-                  });
+                  onToggleFollow(person);
                 }}
               >
                 <Text
@@ -340,8 +336,9 @@ function SuggestedPeopleBanner() {
 }
 
 function SuggestedShortsStrip({ dynamicShorts }: { dynamicShorts: { id: string; creator: string; title: string; color: string }[] }) {
-  const items = dynamicShorts.length ? dynamicShorts : SUGGESTED_SHORTS;
-  const previewItems = items.slice(0, 8);
+  const previewItems = dynamicShorts.slice(0, 8);
+
+  if (!previewItems.length) return null;
 
   return (
     <View style={styles.shortsSection}>
@@ -361,7 +358,7 @@ function SuggestedShortsStrip({ dynamicShorts }: { dynamicShorts: { id: string; 
             key={short.id}
             style={[styles.shortCard, { backgroundColor: short.color }]}
             activeOpacity={0.9}
-            onPress={() => router.push("/shorts")}
+            onPress={() => router.push({ pathname: "/shorts", params: { id: short.id } })}
           >
             <View style={styles.shortOverlay} />
             <View style={styles.shortPlayPill}>
@@ -398,7 +395,7 @@ function PostActionsSheet({
 }) {
   if (!post) return null;
 
-  const isOwnPost = post.author === "Maria Santos";
+  const isOwnPost = post.isOwnPost;
 
   const actions = isOwnPost
     ? [
@@ -414,7 +411,7 @@ function PostActionsSheet({
           color: isFollowed ? "#FF453A" : "#6B7B5A",
           onPress: () => { onFollow(); onClose(); },
         },
-        { label: "Send Message", icon: "chatbubble-outline", color: "#FFF", onPress: () => { onClose(); router.push({ pathname: "/dm/[id]", params: { id: "1" } }); } },
+        { label: "Send Message", icon: "chatbubble-outline", color: "#FFF", onPress: () => { onClose(); router.push({ pathname: "/dm/[id]", params: { id: post.authorId } }); } },
         { label: "Copy Link", icon: "link-outline", color: "#FFF", onPress: async () => { onClose(); const link = `https://sdacommunity.app/post/${post.id}`; if (Platform.OS === "web" && typeof navigator !== "undefined" && navigator?.clipboard) { await navigator.clipboard.writeText(link).catch(() => {}); Alert.alert("Copied", "Post link copied to clipboard."); } else { await Share.share({ message: link }); } } },
         { label: "Share", icon: "share-outline", color: "#FFF", onPress: () => { onClose(); Share.share({ message: `Check out this post by ${post.author} on SDA Community:\n\n"${post.content}"` }); } },
         { label: "Not Interested", icon: "eye-off-outline", color: "#FFF", onPress: () => { onHide(); onClose(); } },
@@ -488,12 +485,12 @@ function PostCard({
   return (
     <View style={styles.postCard}>
       <View style={styles.postHeader}>
-        <TouchableOpacity onPress={() => router.push({ pathname: "/user-profile", params: { name: post.author } })}>
+        <TouchableOpacity onPress={() => router.push({ pathname: "/user-profile", params: { id: post.authorId } })}>
           <AvatarCircle name={post.author} size={38} />
         </TouchableOpacity>
         <View style={styles.postHeaderText}>
           <View style={styles.authorRow}>
-            <TouchableOpacity onPress={() => router.push({ pathname: "/user-profile", params: { name: post.author } })}>
+            <TouchableOpacity onPress={() => router.push({ pathname: "/user-profile", params: { id: post.authorId } })}>
               <Text style={styles.authorName}>{post.author}</Text>
             </TouchableOpacity>
             {isFollowed && (
@@ -515,7 +512,9 @@ function PostCard({
           activeOpacity={0.8}
           onPress={() => router.push({ pathname: "/post/[id]", params: { id: post.id } })}
         >
-          <Image source={imageSource} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
+          {post.mediaType === "video" && post.mediaUri
+            ? <PostVideo uri={post.mediaUri} style={{ width: "100%", height: "100%" }} controls={false} />
+            : <Image source={imageSource} style={{ width: "100%", height: "100%" }} resizeMode="cover" />}
           {post.mediaType === "video" && (
             <View style={styles.videoOverlay}>
               <Ionicons name="play-circle" size={44} color="#FFF" />
@@ -584,7 +583,8 @@ export default function HomeScreen() {
   const { t } = useTheme();
   const { userId } = useAuth();
   const [posts, setPosts] = useState<CommunityPost[]>([]);
-  const [followedAuthors, setFollowedAuthors] = useState<Set<string>>(new Set());
+  const [followedIds, setFollowedIds] = useState<Set<string>>(new Set());
+  const [suggestedPeople, setSuggestedPeople] = useState<AppProfile[]>([]);
   const [sheetPost, setSheetPost] = useState<CommunityPost | null>(null);
   const { videoPosts } = useVideoPosts();
   const { unreadCount, addNotification } = useNotifications();
@@ -595,10 +595,21 @@ export default function HomeScreen() {
   const bottomRefreshLockRef = useRef(false);
 
   const loadPosts = useCallback(async () => {
-    const recentPosts = await fetchRecentPosts(40, userId);
+    const [recentPosts, followingIds] = await Promise.all([
+      fetchRecentPosts(40, userId),
+      userId ? getFollowingIds(userId).catch(() => []) : Promise.resolve([]),
+    ]);
+    setFollowedIds(new Set(followingIds));
+    if (userId) {
+      const suggestions = await fetchSuggestedProfiles([userId, ...followingIds], 5).catch(() => []);
+      setSuggestedPeople(suggestions);
+    } else {
+      setSuggestedPeople([]);
+    }
     setPosts(
       recentPosts.map((post) => ({
         id: post.id,
+        authorId: post.authorId,
         author: post.authorName,
         authorAvatarUrl: post.authorAvatarUrl,
         timeAgo: formatTimeAgo(post.createdAt),
@@ -611,6 +622,7 @@ export default function HomeScreen() {
         comments: post.commentCount,
         liked: post.liked,
         saved: false,
+        isOwnPost: post.authorId === userId,
         commentsPreview: post.commentsPreview.map((comment) => ({
           author: comment.authorName,
           text: comment.content,
@@ -705,18 +717,30 @@ export default function HomeScreen() {
   function handleHide(postId: string) {
     setPosts((prev) => prev.filter((p) => p.id !== postId));
   }
-  function handleFollow(author: string) {
-    setFollowedAuthors((prev) => {
+  async function handleFollow(authorId: string, author: string) {
+    if (!userId || !authorId || authorId === userId) return;
+    const wasFollowing = followedIds.has(authorId);
+    setFollowedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(author)) {
-        next.delete(author);
-        addNotification({ title: "Unfollowed", body: `You unfollowed ${author.split(" ")[0]}.`, type: "general" });
-      } else {
-        next.add(author);
-        addNotification({ title: "Now Following", body: `You're now following ${author.split(" ")[0]}. You'll see their posts in your feed.`, type: "general" });
-      }
+      wasFollowing ? next.delete(authorId) : next.add(authorId);
       return next;
     });
+    try {
+      if (wasFollowing) {
+        await unfollowUser(userId, authorId);
+        addNotification({ title: "Unfollowed", body: `You unfollowed ${author.split(" ")[0]}.`, type: "general" });
+      } else {
+        await followUser(userId, authorId);
+        addNotification({ title: "Now Following", body: `You're now following ${author.split(" ")[0]}. You'll see their posts in your feed.`, type: "general" });
+      }
+    } catch {
+      setFollowedIds((prev) => {
+        const next = new Set(prev);
+        wasFollowing ? next.add(authorId) : next.delete(authorId);
+        return next;
+      });
+      Alert.alert("Follow not updated", "Please check your connection and try again.");
+    }
   }
 
   function handleLogoPress() {
@@ -772,23 +796,23 @@ export default function HomeScreen() {
   // Build mixed feed: posts + optional suggested people card
   const feedItems = useMemo<FeedItem[]>(() => {
     const items: FeedItem[] = posts.map((p) => ({ type: "post", data: p }));
-    if (suggestConfig.current.show && items.length > 0) {
+    if (suggestConfig.current.show && suggestedPeople.length > 0 && items.length > 0) {
       const pos = Math.min(suggestConfig.current.insertAfter, items.length);
       items.splice(pos, 0, { type: "suggested_people" });
     }
 
     const shortsPos = Math.min(2, items.length);
-    if (items.length > 0) {
+    if (videoPosts.length > 0 && items.length > 0) {
       items.splice(shortsPos, 0, { type: "suggested_shorts" });
     }
 
     return items;
-  }, [posts]);
+  }, [posts, suggestedPeople.length, videoPosts.length]);
 
   const suggestedShortItems = useMemo(() => {
     if (!videoPosts.length) return [];
     return videoPosts.slice(0, 6).map((vp, idx) => ({
-      id: `s-${vp.id}`,
+      id: vp.id,
       creator: vp.creator.split(" ")[0],
       title: vp.caption || "New video from your community",
       color: idx % 2 === 0 ? "#2D4A66" : "#5A3E2B",
@@ -868,9 +892,9 @@ export default function HomeScreen() {
       <PostActionsSheet
         visible={sheetPost !== null}
         post={sheetPost}
-        isFollowed={sheetPost ? followedAuthors.has(sheetPost.author) : false}
+        isFollowed={sheetPost ? followedIds.has(sheetPost.authorId) : false}
         onClose={() => setSheetPost(null)}
-        onFollow={() => sheetPost && handleFollow(sheetPost.author)}
+        onFollow={() => sheetPost && handleFollow(sheetPost.authorId, sheetPost.author)}
         onHide={() => sheetPost && handleHide(sheetPost.id)}
       />
 
@@ -879,7 +903,7 @@ export default function HomeScreen() {
         keyExtractor={(item, index) => item.type === "post" ? item.data.id : `suggest-${index}`}
         renderItem={({ item }) => {
           if (item.type === "suggested_people") {
-            return <SuggestedPeopleBanner />;
+            return <SuggestedPeopleBanner people={suggestedPeople} followedIds={followedIds} onToggleFollow={(profile) => handleFollow(profile.id, profile.fullName)} />;
           }
           if (item.type === "suggested_shorts") {
             return <SuggestedShortsStrip dynamicShorts={suggestedShortItems} />;
@@ -890,7 +914,7 @@ export default function HomeScreen() {
               onLike={handleLike}
               onSave={handleSave}
               onMore={(p) => setSheetPost(p)}
-              isFollowed={followedAuthors.has(item.data.author)}
+              isFollowed={followedIds.has(item.data.authorId)}
             />
           );
         }}
@@ -1133,8 +1157,9 @@ const styles = StyleSheet.create({
   },
   personAvatar: {
     width: 44, height: 44, borderRadius: 22,
-    alignItems: "center", justifyContent: "center", marginBottom: 2,
+    alignItems: "center", justifyContent: "center", marginBottom: 2, overflow: "hidden",
   },
+  personAvatarImage: { width: 44, height: 44 },
   personAvatarText: { color: "#FFF", fontSize: 15, fontWeight: "700" },
   personNameRow: { flexDirection: "row", alignItems: "center", gap: 3 },
   personName: { color: "#FFF", fontSize: 11, fontWeight: "600", maxWidth: 58 },

@@ -1,7 +1,6 @@
 import React, { useMemo } from "react";
 import {
   FlatList,
-  Image,
   Platform,
   StatusBar,
   StyleSheet,
@@ -11,8 +10,10 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useVideoPosts } from "@/hooks/useVideoPosts";
+import { PostVideo } from "@/components/PostVideo";
 
 function relativeTime(input: string) {
   const ms = Date.now() - new Date(input).getTime();
@@ -25,11 +26,14 @@ function relativeTime(input: string) {
 }
 
 export default function ShortsScreen() {
+  const { id } = useLocalSearchParams<{ id?: string }>();
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const { ready, videoPosts } = useVideoPosts();
 
-  const rows = useMemo(() => videoPosts, [videoPosts]);
+  const rows = useMemo(() => id
+    ? [...videoPosts].sort((a, b) => a.id === id ? -1 : b.id === id ? 1 : 0)
+    : videoPosts, [id, videoPosts]);
 
   return (
     <View style={styles.container}>
@@ -65,12 +69,9 @@ export default function ShortsScreen() {
                 <Text style={styles.time}>{relativeTime(item.createdAt)}</Text>
               </View>
 
-              <TouchableOpacity activeOpacity={0.9} style={styles.previewWrap}>
-                <Image source={{ uri: item.mediaUrl }} style={styles.preview} resizeMode="cover" />
-                <View style={styles.playBadge}>
-                  <Ionicons name="play" size={18} color="#fff" />
-                </View>
-              </TouchableOpacity>
+              <View style={styles.previewWrap}>
+                <PostVideo uri={item.mediaUrl} style={styles.preview} />
+              </View>
 
               <Text style={styles.caption}>{item.caption || "Untitled video"}</Text>
             </View>
@@ -113,16 +114,5 @@ const styles = StyleSheet.create({
     backgroundColor: "#1A1A1D",
   },
   preview: { width: "100%", height: "100%" },
-  playBadge: {
-    position: "absolute",
-    top: 8,
-    right: 8,
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.45)",
-  },
   caption: { color: "#E5E5EA", fontSize: 14, lineHeight: 20, marginTop: 9 },
 });

@@ -16,6 +16,8 @@ export interface FeedPost {
   commentCount: number;
   liked: boolean;
   commentsPreview: PostComment[];
+  audience: "everyone" | "followers" | "community";
+  communityId?: string;
 }
 
 export interface PostComment {
@@ -37,6 +39,8 @@ interface DbPost {
   created_at: string;
   like_count?: number | null;
   comment_count?: number | null;
+  audience?: "everyone" | "followers" | "community" | null;
+  community_id?: string | null;
 }
 
 interface DbProfile {
@@ -112,7 +116,16 @@ function toFeedPost(
     commentCount: row.comment_count ?? 0,
     liked,
     commentsPreview,
+    audience: row.audience === "followers" || row.audience === "community" ? row.audience : "everyone",
+    communityId: row.community_id ?? undefined,
   };
+}
+
+const BASE_POST_COLUMNS = "id,user_id,content,media_type,media_urls,like_count,comment_count,created_at";
+const SOCIAL_POST_COLUMNS = `${BASE_POST_COLUMNS},audience,community_id`;
+
+function hasLegacyPostSchema(error: any) {
+  return Boolean(error && /audience|community_id|column .* does not exist|schema cache/i.test(error.message ?? ""));
 }
 
 async function getLikedPostIds(postIds: string[], userId?: string | null) {
@@ -152,15 +165,23 @@ async function getCommentsPreview(postIds: string[]) {
 }
 
 export async function fetchRecentPosts(limit = 40, currentUserId?: string | null): Promise<FeedPost[]> {
-  const { data, error } = await supabase
+  let result: any = await supabase
     .from("posts")
-    .select("id,user_id,content,media_type,media_urls,like_count,comment_count,created_at")
+    .select(SOCIAL_POST_COLUMNS)
     .order("created_at", { ascending: false })
     .limit(limit);
 
-  if (error) throw error;
+  if (hasLegacyPostSchema(result.error)) {
+    result = await supabase
+      .from("posts")
+      .select(BASE_POST_COLUMNS)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+  }
 
-  const rows = (data ?? []) as DbPost[];
+  if (result.error) throw result.error;
+
+  const rows = (result.data ?? []) as DbPost[];
   const userIds = Array.from(new Set(rows.map((row) => row.user_id)));
   const profileMap = await getProfileMap(userIds);
   const postIds = rows.map((row) => row.id);
@@ -175,31 +196,76 @@ export async function fetchRecentPosts(limit = 40, currentUserId?: string | null
 }
 
 export async function fetchPostsByUserId(userId: string, limit = 120): Promise<FeedPost[]> {
-  const { data, error } = await supabase
+  let result: any = await supabase
     .from("posts")
-    .select("id,user_id,content,media_type,media_urls,like_count,comment_count,created_at")
+    .select(SOCIAL_POST_COLUMNS)
     .eq("user_id", userId)
     .order("created_at", { ascending: false })
     .limit(limit);
 
-  if (error) throw error;
+  if (hasLegacyPostSchema(result.error)) {
+    result = await supabase
+      .from("posts")
+      .select(BASE_POST_COLUMNS)
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+  }
 
-  const rows = (data ?? []) as DbPost[];
+  if (result.error) throw result.error;
+
+  const rows = (result.data ?? []) as DbPost[];
   const profileMap = await getProfileMap([userId]);
 
   return rows.map((row) => toFeedPost(row, profileMap.get(row.user_id)));
 }
 
-export async function fetchPostById(postId: string, currentUserId?: string | null): Promise<FeedPost | null> {
-  const { data, error } = await supabase
+export async function fetchPostsByCommunityId(
+  communityId: string,
+  limit = 120,
+  currentUserId?: string | null
+): Promise<FeedPost[]> {
+  const result = await supabase
     .from("posts")
-    .select("id,user_id,content,media_type,media_urls,like_count,comment_count,created_at")
+    .select(SOCIAL_POST_COLUMNS)
+    .eq("community_id", communityId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  // Community posts require the social schema migration. On older schemas,
+  // keep the screen usable and empty instead of showing unrelated posts.
+  if (hasLegacyPostSchema(result.error)) return [];
+  if (result.error) throw result.error;
+
+  const rows = (result.data ?? []) as DbPost[];
+  const profileMap = await getProfileMap(Array.from(new Set(rows.map((row) => row.user_id))));
+  const postIds = rows.map((row) => row.id);
+  const [likedPostIds, previewMap] = await Promise.all([
+    getLikedPostIds(postIds, currentUserId),
+    getCommentsPreview(postIds),
+  ]);
+  return rows.map((row) =>
+    toFeedPost(row, profileMap.get(row.user_id), likedPostIds.has(row.id), previewMap.get(row.id) ?? [])
+  );
+}
+
+export async function fetchPostById(postId: string, currentUserId?: string | null): Promise<FeedPost | null> {
+  let result: any = await supabase
+    .from("posts")
+    .select(SOCIAL_POST_COLUMNS)
     .eq("id", postId)
     .maybeSingle();
-  if (error) throw error;
-  if (!data) return null;
+  if (hasLegacyPostSchema(result.error)) {
+    result = await supabase
+      .from("posts")
+      .select(BASE_POST_COLUMNS)
+      .eq("id", postId)
+      .maybeSingle();
+  }
+  if (result.error) throw result.error;
+  if (!result.data) return null;
 
-  const row = data as DbPost;
+  const row = result.data as DbPost;
   const [profiles, likedIds] = await Promise.all([
     getProfileMap([row.user_id]),
     getLikedPostIds([postId], currentUserId),
@@ -296,19 +362,34 @@ export async function createPost(params: {
   caption: string;
   mediaType: PostMediaType;
   mediaPath: string;
+  audience?: "everyone" | "followers" | "community";
+  communityId?: string | null;
 }) {
-  const { data, error } = await supabase
+  const basePayload = {
+    user_id: params.userId,
+    content: params.caption,
+    media_type: params.mediaType,
+    media_urls: params.mediaPath ? [params.mediaPath] : [],
+  };
+  let result: any = await supabase
     .from("posts")
     .insert({
-      user_id: params.userId,
-      content: params.caption,
-      media_type: params.mediaType,
-      media_urls: params.mediaPath ? [params.mediaPath] : [],
+      ...basePayload,
+      audience: params.audience ?? "everyone",
+      community_id: params.communityId ?? null,
     })
-    .select("id,user_id,content,media_type,media_urls,created_at")
+    .select(SOCIAL_POST_COLUMNS)
     .single();
 
-  if (error) throw error;
+  if (hasLegacyPostSchema(result.error)) {
+    result = await supabase
+      .from("posts")
+      .insert(basePayload)
+      .select(BASE_POST_COLUMNS)
+      .single();
+  }
 
-  return data as DbPost;
+  if (result.error) throw result.error;
+
+  return result.data as DbPost;
 }

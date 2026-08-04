@@ -186,11 +186,11 @@ export default function ProfileScreen() {
               <Text style={styles.statValue}>{posts.length}</Text>
               <Text style={[styles.statLabel, { color: t.subtext }]}>Posts</Text>
             </View>
-            <TouchableOpacity style={styles.statBlock} onPress={() => router.push({ pathname: "/followers", params: { type: "followers" } })}>
+            <TouchableOpacity style={styles.statBlock} onPress={() => userId && router.push({ pathname: "/followers", params: { type: "followers", id: userId, username } })}>
               <Text style={styles.statValue}>{followerCount ?? "-"}</Text>
               <Text style={[styles.statLabel, { color: t.subtext }]}>Followers</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.statBlock} onPress={() => router.push({ pathname: "/followers", params: { type: "following" } })}>
+            <TouchableOpacity style={styles.statBlock} onPress={() => userId && router.push({ pathname: "/followers", params: { type: "following", id: userId, username } })}>
               <Text style={styles.statValue}>{followingCount ?? "-"}</Text>
               <Text style={[styles.statLabel, { color: t.subtext }]}>Following</Text>
             </TouchableOpacity>

@@ -1,78 +1,98 @@
-import React, { useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
+  Image,
   View,
   Text,
   StyleSheet,
   FlatList,
   TouchableOpacity,
   TextInput,
-  ScrollView,
   Platform,
   StatusBar,
+  RefreshControl,
 } from "react-native";
-import { Feather, Ionicons } from "@expo/vector-icons";
+import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
+import { useAuth } from "@clerk/clerk-expo";
+import { useFocusEffect } from "@react-navigation/native";
+import { fetchFollowMembers, followUser, unfollowUser, type FollowMember } from "@/lib/follows";
 
-interface Member {
-  id: string;
-  name: string;
-  role?: string;
-  roleCategory: "all" | "pastor" | "elder" | "deacon" | "member";
-  description: string;
-  color: string;
-  isFollowing: boolean;
-  streak?: number;
-}
-
-const ALL_MEMBERS: Member[] = [];
-
-const ROLE_COLOR: Record<string, string> = {
-  Pastor: "#6B7B5A",
-  Elder: "#B8860B",
-  Deacon: "#3B5BDB",
-};
-
-const FILTERS = [
-  { id: "all",    label: "All" },
-  { id: "pastor", label: "Pastors" },
-  { id: "elder",  label: "Elders" },
-  { id: "deacon", label: "Deacons" },
-  { id: "member", label: "Members" },
-];
-
-function AvatarCircle({ name, color, size = 46 }: { name: string; color: string; size?: number }) {
+function AvatarCircle({ name, avatarUrl, size = 46 }: { name: string; avatarUrl?: string; size?: number }) {
   const initials = name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase();
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color, alignItems: "center", justifyContent: "center" }}>
-      <Text style={{ color: "#FFF", fontWeight: "700", fontSize: size * 0.36 }}>{initials}</Text>
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: "#4A6741", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+      {avatarUrl ? <Image source={{ uri: avatarUrl }} style={{ width: size, height: size }} /> : (
+        <Text style={{ color: "#FFF", fontWeight: "700", fontSize: size * 0.36 }}>{initials}</Text>
+      )}
     </View>
   );
 }
 
 export default function FollowersScreen() {
   const insets = useSafeAreaInsets();
-  const { type, username } = useLocalSearchParams<{ type?: string; username?: string }>();
+  const { userId } = useAuth();
+  const { type, username, id } = useLocalSearchParams<{ type?: string; username?: string; id?: string }>();
   const topPad = Platform.OS === "web" ? 20 : insets.top;
 
-  const title = type === "following" ? "Following" : "Followers";
+  const listType = type === "following" ? "following" : "followers";
+  const title = listType === "following" ? "Following" : "Followers";
   const subtitle = username ? `${username}'s ${title.toLowerCase()}` : undefined;
+  const profileId = id ?? userId;
 
-  const [members, setMembers] = useState<Member[]>(ALL_MEMBERS);
+  const [members, setMembers] = useState<FollowMember[]>([]);
   const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [changingIds, setChangingIds] = useState<Set<string>>(new Set());
 
-  function toggleFollow(id: string) {
+  const load = useCallback(async () => {
+    if (!profileId) {
+      setError("Sign in to see followers.");
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+    setError(null);
+    try {
+      setMembers(await fetchFollowMembers(profileId, listType, userId));
+    } catch (loadError: any) {
+      setError(loadError?.message ?? "Followers could not be loaded.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [listType, profileId, userId]);
+
+  useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  async function toggleFollow(member: FollowMember) {
+    if (!userId || member.id === userId || changingIds.has(member.id)) return;
     Haptics.selectionAsync();
-    setMembers((prev) => prev.map((m) => m.id === id ? { ...m, isFollowing: !m.isFollowing } : m));
+    setChangingIds((previous) => new Set(previous).add(member.id));
+    setMembers((previous) => previous.map((item) => item.id === member.id ? { ...item, isFollowing: !member.isFollowing } : item));
+    try {
+      if (member.isFollowing) await unfollowUser(userId, member.id);
+      else await followUser(userId, member.id);
+    } catch {
+      setMembers((previous) => previous.map((item) => item.id === member.id ? { ...item, isFollowing: member.isFollowing } : item));
+    } finally {
+      setChangingIds((previous) => { const next = new Set(previous); next.delete(member.id); return next; });
+    }
   }
 
-  const filtered = members.filter((m) =>
-    m.name.toLowerCase().includes(search.toLowerCase()) ||
-    m.description.toLowerCase().includes(search.toLowerCase())
-  );
-
-  const followingCount = members.filter((m) => m.isFollowing).length;
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return members;
+    return members.filter((member) =>
+      member.fullName.toLowerCase().includes(query) ||
+      member.username?.toLowerCase().includes(query) ||
+      member.bio?.toLowerCase().includes(query)
+    );
+  }, [members, search]);
 
   return (
     <View style={[styles.container, { paddingTop: topPad }]}>
@@ -114,37 +134,43 @@ export default function FollowersScreen() {
         keyExtractor={(item) => item.id}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: insets.bottom + 60 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor="#6B7B5A" />}
         ItemSeparatorComponent={() => (
           <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: "#1C1C1E", marginLeft: 74 }} />
         )}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Ionicons name="people-outline" size={48} color="#3C3C3E" />
-            <Text style={styles.emptyText}>No {title.toLowerCase()} found</Text>
+            {loading ? <ActivityIndicator color="#6B7B5A" /> : <Ionicons name={error ? "cloud-offline-outline" : "people-outline"} size={48} color="#3C3C3E" />}
+            <Text style={styles.emptyText}>{loading ? `Loading ${title.toLowerCase()}...` : error ?? `No ${title.toLowerCase()} yet`}</Text>
+            {error ? <TouchableOpacity style={styles.retryBtn} onPress={load}><Text style={styles.retryText}>Try again</Text></TouchableOpacity> : null}
           </View>
         }
         renderItem={({ item }) => (
           <TouchableOpacity
             style={styles.row}
             activeOpacity={0.8}
-            onPress={() => router.push({ pathname: "/user-profile", params: { name: item.name } })}
+            onPress={() => router.push({ pathname: "/user-profile", params: { id: item.id } })}
           >
-            <AvatarCircle name={item.name} color={item.color} />
+            <AvatarCircle name={item.fullName} avatarUrl={item.avatarUrl} />
             <View style={styles.info}>
               <View style={styles.nameRow}>
-                <Text style={styles.name}>{item.name}</Text>
+                <Text style={styles.name}>{item.fullName}</Text>
+                {item.accountType !== "personal" ? <Ionicons name="briefcase-outline" size={12} color="#8AA477" /> : null}
               </View>
-              <Text style={styles.desc} numberOfLines={1}>{item.description}</Text>
+              <Text style={styles.desc} numberOfLines={1}>{item.username ? `@${item.username}` : item.category ?? item.bio ?? "SDA Community member"}</Text>
             </View>
-            <TouchableOpacity
-              style={[styles.followBtn, item.isFollowing && styles.followingBtn]}
-              onPress={() => toggleFollow(item.id)}
-              activeOpacity={0.75}
-            >
-              <Text style={[styles.followBtnText, item.isFollowing && styles.followingBtnText]}>
-                {item.isFollowing ? "Following" : "Follow"}
-              </Text>
-            </TouchableOpacity>
+            {item.id !== userId ? (
+              <TouchableOpacity
+                style={[styles.followBtn, item.isFollowing && styles.followingBtn, changingIds.has(item.id) && { opacity: 0.55 }]}
+                onPress={() => toggleFollow(item)}
+                activeOpacity={0.75}
+                disabled={changingIds.has(item.id)}
+              >
+                <Text style={[styles.followBtnText, item.isFollowing && styles.followingBtnText]}>
+                  {item.isFollowing ? "Following" : "Follow"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </TouchableOpacity>
         )}
       />
@@ -212,5 +238,7 @@ const styles = StyleSheet.create({
   followingBtnText: { color: "#FFFFFF" },
 
   empty: { alignItems: "center", paddingTop: 80, gap: 12 },
-  emptyText: { color: "#636366", fontSize: 16 },
+  emptyText: { color: "#8E8E93", fontSize: 15, textAlign: "center", paddingHorizontal: 24 },
+  retryBtn: { backgroundColor: "#4A6741", borderRadius: 18, paddingHorizontal: 16, paddingVertical: 8 },
+  retryText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
 });

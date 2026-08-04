@@ -51,6 +51,7 @@ export default function UserProfileScreen() {
   const [following, setFollowing] = useState(false);
   const [followInProgress, setFollowInProgress] = useState(false);
   const [followerCount, setFollowerCount] = useState<number | null>(null);
+  const [followingCount, setFollowingCount] = useState<number | null>(null);
   const [profile, setProfile] = useState<AppProfile | null>(null);
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [suggested, setSuggested] = useState<AppProfile[]>([]);
@@ -83,7 +84,7 @@ export default function UserProfileScreen() {
       }
 
       const excludeIds = [found.id, userId ?? ""].filter(Boolean);
-      const [gridPosts, suggestedProfiles, isAlreadyFollowing, followerRes] = await Promise.all([
+      const [gridPosts, suggestedProfiles, isAlreadyFollowing, followerRes, followingRes] = await Promise.all([
         fetchPostsByUserId(found.id, 120),
         fetchSuggestedProfiles(excludeIds, 12),
         userId ? checkIsFollowing(userId, found.id) : Promise.resolve(false),
@@ -91,6 +92,10 @@ export default function UserProfileScreen() {
           .from("follows")
           .select("*", { count: "exact", head: true })
           .eq("following_id", found.id),
+        (await import("@/lib/supabase")).supabase
+          .from("follows")
+          .select("*", { count: "exact", head: true })
+          .eq("follower_id", found.id),
       ]);
 
       setProfile(found);
@@ -98,6 +103,7 @@ export default function UserProfileScreen() {
       setSuggested(suggestedProfiles);
       setFollowing(isAlreadyFollowing);
       if (followerRes.count != null) setFollowerCount(followerRes.count);
+      if (followingRes.count != null) setFollowingCount(followingRes.count);
 
       if (gridPosts.length === 0 && userId) {
         const alreadyFollowingIds = await getFollowingIds(userId);
@@ -215,14 +221,20 @@ export default function UserProfileScreen() {
                   <Text style={styles.statValue}>{posts.length}</Text>
                   <Text style={styles.statLabel}>Posts</Text>
                 </View>
-                <View style={styles.statBlock}>
+                <TouchableOpacity
+                  style={styles.statBlock}
+                  onPress={() => router.push({ pathname: "/followers", params: { type: "followers", id: profile.id, username: profile.username ?? profile.fullName } })}
+                >
                   <Text style={styles.statValue}>{followerCount ?? "-"}</Text>
                   <Text style={styles.statLabel}>Followers</Text>
-                </View>
-                <View style={styles.statBlock}>
-                  <Text style={styles.statValue}>-</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.statBlock}
+                  onPress={() => router.push({ pathname: "/followers", params: { type: "following", id: profile.id, username: profile.username ?? profile.fullName } })}
+                >
+                  <Text style={styles.statValue}>{followingCount ?? "-"}</Text>
                   <Text style={styles.statLabel}>Following</Text>
-                </View>
+                </TouchableOpacity>
               </View>
             </View>
 
