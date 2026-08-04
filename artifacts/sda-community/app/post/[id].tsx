@@ -1,240 +1,215 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Image,
-  TouchableOpacity,
-  TextInput,
-  Platform,
-  StatusBar,
-  KeyboardAvoidingView,
-  Share,
+  ActivityIndicator,
   Alert,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  Share,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useAuth, useUser } from "@clerk/clerk-expo";
 import * as Haptics from "expo-haptics";
+import {
+  createPostComment,
+  fetchPostById,
+  fetchPostComments,
+  FeedPost,
+  PostComment,
+  togglePostLike,
+} from "@/lib/posts";
 
-interface Comment {
-  id: string;
-  author: string;
-  color: string;
-  text: string;
-  timeAgo: string;
-  likes: number;
+function timeAgo(value: string) {
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (seconds < 60) return "now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
 }
 
-const POSTS_DATA: Record<string, {
-  author: string;
-  color: string;
-  role?: string;
-  roleColor?: string;
-  timeAgo: string;
-  content: string;
-  reactions: number;
-  liked: boolean;
-  saved: boolean;
-  comments: Comment[];
-}> = {
-  "1": {
-    author: "Pastor James Osei",
-    color: "#3B5BDB",
-    role: "Pastor",
-    roleColor: "#6B7B5A",
-    timeAgo: "5h ago",
-    content: "Sabbath Service this week will be held at our main sanctuary at 9:30 AM. We'll be celebrating our 25th church anniversary with a special programme and fellowship lunch after service. All are welcome — bring your family and friends!\n\nDress code: Formal/Smart Casual\nVenue: Main Sanctuary, SDA Church\n\n\"And let us not neglect our meeting together, as some people do, but encourage one another\" — Hebrews 10:25",
-    reactions: 78,
-    liked: false,
-    saved: false,
-    comments: [
-      { id: "c1", author: "Grace Adetokunbo", color: "#0E7B5B", text: "Praying with you, Pastor. God is faithful!", timeAgo: "4h ago", likes: 12 },
-      { id: "c2", author: "Samuel Boateng", color: "#8B5E00", text: "We will be there! God bless the congregation.", timeAgo: "3h ago", likes: 8 },
-      { id: "c3", author: "Elder Ruth Nakamura", color: "#B8860B", text: "Amen! Looking forward to the celebration service.", timeAgo: "2h ago", likes: 15 },
-    ],
-  },
-  "2": {
-    author: "Abigail Owusu",
-    color: "#8B3A8B",
-    timeAgo: "14 ago",
-    content: "Rehearsal night with the most talented voices in SDA. We're preparing something special for the anniversary service. God is getting all the glory! 🎵\n\nIf you want to join the choir, contact the worship team leader. All voices are welcome — God created every single one of them beautifully.",
-    reactions: 95,
-    liked: true,
-    saved: false,
-    comments: [
-      { id: "c1", author: "Grace Adetokunbo", color: "#0E7B5B", text: "Praying with you, David. God is faithful", timeAgo: "5h ago", likes: 3 },
-      { id: "c2", author: "David Mensah", color: "#C85200", text: "Thank you all for the support!", timeAgo: "4h ago", likes: 7 },
-    ],
-  },
-};
-
-function AvatarCircle({ name, color, size = 36 }: { name: string; color: string; size?: number }) {
-  const initials = name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase();
+function Avatar({ name, uri, size = 36 }: { name: string; uri?: string; size?: number }) {
+  if (uri) return <Image source={{ uri }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+  const initials = name.split(" ").map((part) => part[0]).join("").slice(0, 2).toUpperCase();
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color, alignItems: "center", justifyContent: "center" }}>
-      <Text style={{ color: "#FFF", fontWeight: "700", fontSize: size * 0.38 }}>{initials}</Text>
+    <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}>
+      <Text style={[styles.avatarText, { fontSize: size * 0.36 }]}>{initials}</Text>
     </View>
   );
 }
 
 export default function PostDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { userId } = useAuth();
+  const { user } = useUser();
   const insets = useSafeAreaInsets();
-  const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
+  const [post, setPost] = useState<FeedPost | null>(null);
+  const [comments, setComments] = useState<PostComment[]>([]);
+  const [comment, setComment] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const post = POSTS_DATA[id ?? "1"] ?? POSTS_DATA["1"];
-  const postImageSource = require("@/assets/images/banner.png");
-  const [liked, setLiked] = useState(post.liked);
-  const [saved, setSaved] = useState(post.saved);
-  const [reactions, setReactions] = useState(post.reactions);
-  const [newComment, setNewComment] = useState("");
-  const [comments, setComments] = useState<Comment[]>(post.comments);
+  const load = useCallback(async () => {
+    if (!id) return;
+    const [nextPost, nextComments] = await Promise.all([
+      fetchPostById(id, userId),
+      fetchPostComments(id),
+    ]);
+    setPost(nextPost);
+    setComments(nextComments);
+  }, [id, userId]);
 
-  function handleLike() {
+  useEffect(() => {
+    load()
+      .catch((error) => {
+        console.warn("[post] failed to load", error);
+        Alert.alert("Post unavailable", "This post could not be loaded.");
+      })
+      .finally(() => setLoading(false));
+  }, [load]);
+
+  async function refresh() {
+    setRefreshing(true);
+    try { await load(); } finally { setRefreshing(false); }
+  }
+
+  async function likePost() {
+    if (!post || !userId) {
+      Alert.alert("Sign in required", "Please sign in to like posts.");
+      return;
+    }
+    const previous = post;
+    const liked = !post.liked;
+    setPost({ ...post, liked, likeCount: Math.max(0, post.likeCount + (liked ? 1 : -1)) });
     Haptics.selectionAsync();
-    setLiked((v) => !v);
-    setReactions((r) => liked ? r - 1 : r + 1);
+    try {
+      const likeCount = await togglePostLike(post.id, userId, post.liked);
+      setPost((current) => current ? { ...current, likeCount } : current);
+    } catch (error) {
+      setPost(previous);
+      Alert.alert("Couldn't update like", "Please try again.");
+    }
   }
 
-  function handleSubmitComment() {
-    if (!newComment.trim()) return;
-    const c: Comment = {
-      id: Date.now().toString(),
-      author: "Abigail Owusu",
-      color: "#8B3A8B",
-      text: newComment.trim(),
-      timeAgo: "Just now",
-      likes: 0,
-    };
-    setComments((prev) => [...prev, c]);
-    setNewComment("");
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  async function submitComment() {
+    const content = comment.trim();
+    if (!content || !post || submitting) return;
+    if (!userId) {
+      Alert.alert("Sign in required", "Please sign in to comment.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const created = await createPostComment(post.id, userId, content);
+      setComments((current) => [...current, created]);
+      setPost((current) => current ? { ...current, commentCount: current.commentCount + 1 } : current);
+      setComment("");
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (error) {
+      Alert.alert("Comment not posted", "Please check your connection and try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
+
+  const sharePost = () => post && Share.share({
+    message: `${post.authorName} on SDA Community:\n\n${post.caption}\n\nhttps://sdacommunity.app/post/${post.id}`,
+  });
+
+  if (loading) {
+    return <View style={styles.center}><ActivityIndicator color="#6B7B5A" /></View>;
+  }
+
+  if (!post) {
+    return (
+      <View style={styles.center}>
+        <Ionicons name="document-outline" size={42} color="#636366" />
+        <Text style={styles.emptyTitle}>Post not found</Text>
+        <TouchableOpacity onPress={() => router.back()}><Text style={styles.link}>Go back</Text></TouchableOpacity>
+      </View>
+    );
+  }
+
+  const topPad = Platform.OS === "web" ? 67 : insets.top;
+  const bottomPad = Platform.OS === "web" ? 20 : insets.bottom;
+  const currentName = user?.fullName || user?.username || "You";
 
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#0A0A0A" />
       <View style={[styles.header, { paddingTop: topPad }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-          <Feather name="chevron-left" size={24} color="#FFFFFF" />
-        </TouchableOpacity>
+        <TouchableOpacity onPress={() => router.back()} style={styles.iconButton}><Feather name="chevron-left" size={25} color="#FFF" /></TouchableOpacity>
         <Text style={styles.headerTitle}>Post</Text>
-        <TouchableOpacity style={styles.shareBtn} onPress={() => { Haptics.selectionAsync(); Share.share({ message: `${post.author} on SDA Community:\n\n"${post.content.slice(0, 200)}"` }); }}>
-          <Feather name="send" size={20} color="#FFFFFF" />
-        </TouchableOpacity>
+        <TouchableOpacity onPress={sharePost} style={styles.iconButton}><Feather name="send" size={20} color="#FFF" /></TouchableOpacity>
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={0}
-      >
-        <ScrollView style={styles.body} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#6B7B5A" />} keyboardShouldPersistTaps="handled">
           <View style={styles.postHeader}>
-            <AvatarCircle name={post.author} color={post.color} />
-            <View style={styles.postHeaderText}>
-              <View style={styles.authorRow}>
-                <Text style={styles.authorName}>{post.author}</Text>
-                {post.role && (
-                  <View style={[styles.roleBadge, { backgroundColor: post.roleColor + "33" }]}>
-                    <Text style={[styles.roleText, { color: post.roleColor }]}>{post.role}</Text>
-                  </View>
-                )}
-              </View>
-              <Text style={styles.timeAgo}>{post.timeAgo}</Text>
+            <Avatar name={post.authorName} uri={post.authorAvatarUrl} />
+            <View style={styles.authorBlock}>
+              <Text style={styles.authorName}>{post.authorName}</Text>
+              <Text style={styles.time}>{timeAgo(post.createdAt)}</Text>
             </View>
-            <TouchableOpacity style={styles.moreBtn} onPress={() => { Haptics.selectionAsync(); Alert.alert("Post Options", undefined, [ { text: "Copy Link", onPress: () => Alert.alert("Copied", "Post link copied to clipboard.") }, { text: "Share Post", onPress: () => Share.share({ message: `${post.author} on SDA Community:\n\n"${post.content.slice(0, 200)}"` }) }, { text: "Report Post", style: "destructive", onPress: () => Alert.alert("Report Submitted", "Thank you for helping keep SDA Community safe.") }, { text: "Cancel", style: "cancel" }]); }}>
-              <Feather name="more-horizontal" size={20} color="#636366" />
-            </TouchableOpacity>
+            <TouchableOpacity style={styles.iconButton} onPress={() => Alert.alert("Post options", undefined, [
+              { text: "Share", onPress: sharePost },
+              { text: "Report", style: "destructive", onPress: () => Alert.alert("Report submitted", "Thank you for helping keep the community safe.") },
+              { text: "Cancel", style: "cancel" },
+            ])}><Feather name="more-horizontal" size={20} color="#8E8E93" /></TouchableOpacity>
           </View>
 
-          <View style={styles.postImageWrap}>
-            <Image source={postImageSource} style={styles.postImage} resizeMode="cover" />
+          {post.mediaUrl ? <Image source={{ uri: post.mediaUrl }} style={styles.media} resizeMode="cover" /> : null}
+
+          <View style={styles.actions}>
+            <TouchableOpacity onPress={likePost} style={styles.action}><Ionicons name={post.liked ? "heart" : "heart-outline"} size={25} color={post.liked ? "#FF3B5B" : "#E5E5EA"} /></TouchableOpacity>
+            <TouchableOpacity style={styles.action}><Ionicons name="chatbubble-outline" size={23} color="#E5E5EA" /></TouchableOpacity>
+            <TouchableOpacity onPress={sharePost} style={styles.action}><Feather name="send" size={21} color="#E5E5EA" /></TouchableOpacity>
+            <View style={styles.flex} />
+            <TouchableOpacity style={styles.action}><Ionicons name="bookmark-outline" size={24} color="#E5E5EA" /></TouchableOpacity>
           </View>
 
-          <View style={styles.reactionBar}>
-            <TouchableOpacity style={styles.reactionBtn} onPress={handleLike}>
-              <Ionicons name={liked ? "heart" : "heart-outline"} size={24} color={liked ? "#FF3B5B" : "#8E8E93"} />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.reactionBtn} onPress={() => { Haptics.selectionAsync(); }}>
-              <Ionicons name="chatbubble-outline" size={23} color="#8E8E93" />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.reactionBtn} onPress={() => { Haptics.selectionAsync(); Share.share({ message: `${post.author} on SDA Community:\n\n"${post.content.slice(0, 200)}"` }); }}>
-              <Feather name="send" size={21} color="#8E8E93" />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.reactionBtn} onPress={() => { Haptics.selectionAsync(); Alert.alert(`${reactions} Reactions`, `${post.author}'s post has received ${reactions} reactions from the community.\n\n❤️ Love  😮 Wow  🙏 Amen  😢 Sad`); }}>
-              <Ionicons name="people-outline" size={23} color="#8E8E93" />
-            </TouchableOpacity>
-            <View style={{ flex: 1 }} />
-            <TouchableOpacity onPress={() => { Haptics.selectionAsync(); setSaved((v) => !v); }}>
-              <Ionicons name={saved ? "bookmark" : "bookmark-outline"} size={23} color={saved ? "#6B7B5A" : "#8E8E93"} />
-            </TouchableOpacity>
-          </View>
+          <Text style={styles.count}>{post.likeCount} {post.likeCount === 1 ? "like" : "likes"}</Text>
+          <Text style={styles.caption}><Text style={styles.captionAuthor}>{post.authorName} </Text>{post.caption}</Text>
+          <Text style={styles.commentHeading}>{comments.length} {comments.length === 1 ? "comment" : "comments"}</Text>
 
-          <View style={styles.reactionsCount}>
-            <Text style={styles.reactionsCountText}>{reactions} reactions</Text>
-          </View>
-
-          <View style={styles.postContent}>
-            <Text style={styles.authorCredit}>
-              <Text style={styles.authorCreditName}>{post.author} </Text>
-            </Text>
-            <Text style={styles.postText}>{post.content}</Text>
-          </View>
-
-          {comments.length > 0 && (
-            <View style={styles.viewAllComments}>
-              <Text style={styles.viewAllCommentsText}>
-                {comments.length} comment{comments.length !== 1 ? "s" : ""}
-              </Text>
-            </View>
-          )}
-
-          <View style={styles.commentsSection}>
-            {comments.map((c) => (
-              <View key={c.id} style={styles.commentItem}>
-                <AvatarCircle name={c.author} color={c.color} size={32} />
-                <View style={styles.commentBubble}>
-                  <Text style={styles.commentText}>
-                    <Text style={styles.commentAuthor}>{c.author} </Text>
-                    {c.text}
-                  </Text>
-                  <View style={styles.commentFooter}>
-                    <Text style={styles.commentTime}>{c.timeAgo}</Text>
-                    {c.likes > 0 && (
-                      <View style={styles.commentLikes}>
-                        <Ionicons name="heart" size={11} color="#FF3B5B" />
-                        <Text style={styles.commentLikeCount}>{c.likes}</Text>
-                      </View>
-                    )}
-                  </View>
+          <View style={styles.comments}>
+            {comments.map((item) => (
+              <View key={item.id} style={styles.commentRow}>
+                <Avatar name={item.authorName} uri={item.authorAvatarUrl} size={32} />
+                <View style={styles.commentBody}>
+                  <Text style={styles.commentText}><Text style={styles.commentAuthor}>{item.authorName} </Text>{item.content}</Text>
+                  <Text style={styles.time}>{timeAgo(item.createdAt)}{item.likeCount ? `  ·  ${item.likeCount} likes` : ""}</Text>
                 </View>
               </View>
             ))}
           </View>
-
-          <View style={{ height: 80 }} />
         </ScrollView>
 
-        <View style={[styles.commentInputRow, { paddingBottom: bottomPad + 8 }]}>
-          <AvatarCircle name="Abigail Owusu" color="#8B3A8B" size={30} />
+        <View style={[styles.composer, { paddingBottom: bottomPad + 8 }]}>
+          <Avatar name={currentName} uri={user?.imageUrl} size={30} />
           <TextInput
-            style={styles.commentInput}
-            placeholder="Add a comment..."
+            value={comment}
+            onChangeText={setComment}
+            onSubmitEditing={submitComment}
+            editable={!submitting}
+            placeholder={`Add a comment as ${currentName.split(" ")[0]}...`}
             placeholderTextColor="#636366"
-            value={newComment}
-            onChangeText={setNewComment}
             returnKeyType="send"
-            onSubmitEditing={handleSubmitComment}
+            style={styles.input}
           />
-          {newComment.trim().length > 0 && (
-            <TouchableOpacity onPress={handleSubmitComment}>
-              <Ionicons name="send" size={20} color="#6B7B5A" />
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity onPress={submitComment} disabled={!comment.trim() || submitting}>
+            {submitting ? <ActivityIndicator size="small" color="#6B7B5A" /> : <Text style={[styles.postButton, !comment.trim() && styles.postButtonDisabled]}>Post</Text>}
+          </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
     </View>
@@ -243,79 +218,33 @@ export default function PostDetailScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#0A0A0A" },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 12,
-    paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#2C2C2E",
-  },
-  backBtn: { padding: 6 },
-  headerTitle: { flex: 1, textAlign: "center", color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
-  shareBtn: { padding: 6 },
-  body: { flex: 1 },
-  postHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    padding: 14,
-    gap: 10,
-  },
-  postHeaderText: { flex: 1 },
-  authorRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  authorName: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  roleBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
-  roleText: { fontSize: 10, fontWeight: "600" },
-  timeAgo: { color: "#636366", fontSize: 12, marginTop: 2 },
-  moreBtn: { padding: 4 },
-  postImageWrap: {
-    aspectRatio: 4 / 5,
-    backgroundColor: "#1C1C1E",
-    overflow: "hidden",
-  },
-  postImage: { width: "100%", height: "100%" },
-  reactionBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 4,
-  },
-  reactionBtn: { padding: 4, marginRight: 8 },
-  reactionsCount: { paddingHorizontal: 14, marginBottom: 8 },
-  reactionsCountText: { color: "#AEAEB2", fontSize: 14, fontWeight: "600" },
-  postContent: { paddingHorizontal: 14, marginBottom: 10 },
-  authorCredit: { marginBottom: 2 },
-  authorCreditName: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
-  postText: { color: "#DADADB", fontSize: 14, lineHeight: 22 },
-  viewAllComments: { paddingHorizontal: 14, paddingVertical: 6 },
-  viewAllCommentsText: { color: "#8E8E93", fontSize: 13 },
-  commentsSection: { paddingHorizontal: 14, gap: 14 },
-  commentItem: { flexDirection: "row", gap: 10 },
-  commentBubble: { flex: 1, backgroundColor: "#1C1C1E", borderRadius: 12, padding: 10 },
+  flex: { flex: 1 },
+  center: { flex: 1, backgroundColor: "#0A0A0A", alignItems: "center", justifyContent: "center", gap: 12 },
+  emptyTitle: { color: "#FFF", fontSize: 18, fontWeight: "700" },
+  link: { color: "#7F9B6D", fontWeight: "700" },
+  header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 10, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#2C2C2E" },
+  headerTitle: { flex: 1, color: "#FFF", fontSize: 16, fontWeight: "700", textAlign: "center" },
+  iconButton: { padding: 6 },
+  postHeader: { flexDirection: "row", alignItems: "center", gap: 10, padding: 14 },
+  authorBlock: { flex: 1 },
+  authorName: { color: "#FFF", fontSize: 14, fontWeight: "700" },
+  time: { color: "#73737A", fontSize: 11, marginTop: 3 },
+  avatar: { backgroundColor: "#4A6741", alignItems: "center", justifyContent: "center" },
+  avatarText: { color: "#FFF", fontWeight: "800" },
+  media: { width: "100%", aspectRatio: 4 / 5, backgroundColor: "#1C1C1E" },
+  actions: { flexDirection: "row", alignItems: "center", paddingHorizontal: 10, paddingTop: 8 },
+  action: { padding: 6 },
+  count: { color: "#FFF", fontSize: 14, fontWeight: "700", paddingHorizontal: 14, paddingTop: 3 },
+  caption: { color: "#E5E5EA", fontSize: 14, lineHeight: 21, paddingHorizontal: 14, paddingTop: 8 },
+  captionAuthor: { color: "#FFF", fontWeight: "700" },
+  commentHeading: { color: "#8E8E93", fontSize: 13, paddingHorizontal: 14, paddingVertical: 14 },
+  comments: { paddingHorizontal: 14, paddingBottom: 24, gap: 16 },
+  commentRow: { flexDirection: "row", gap: 10 },
+  commentBody: { flex: 1 },
   commentText: { color: "#DADADB", fontSize: 13, lineHeight: 18 },
-  commentAuthor: { color: "#FFFFFF", fontWeight: "600" },
-  commentFooter: { flexDirection: "row", alignItems: "center", marginTop: 6, gap: 10 },
-  commentTime: { color: "#636366", fontSize: 11 },
-  commentLikes: { flexDirection: "row", alignItems: "center", gap: 3 },
-  commentLikeCount: { color: "#8E8E93", fontSize: 11 },
-  commentInputRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 14,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#2C2C2E",
-    backgroundColor: "#0A0A0A",
-    gap: 10,
-  },
-  commentInput: {
-    flex: 1,
-    backgroundColor: "#1C1C1E",
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    color: "#FFFFFF",
-    fontSize: 14,
-  },
+  commentAuthor: { color: "#FFF", fontWeight: "700" },
+  composer: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: "#2C2C2E", backgroundColor: "#0A0A0A" },
+  input: { flex: 1, minHeight: 38, color: "#FFF", borderWidth: 1, borderColor: "#2C2C2E", borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 },
+  postButton: { color: "#7F9B6D", fontSize: 14, fontWeight: "800" },
+  postButtonDisabled: { opacity: 0.35 },
 });
