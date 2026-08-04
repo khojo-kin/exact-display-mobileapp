@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import { useAuth } from "@clerk/clerk-expo";
@@ -56,6 +56,7 @@ function renderPostText(text: string) {
 }
 
 export default function NewPostScreen() {
+  const { communityId, communityName } = useLocalSearchParams<{ communityId?: string; communityName?: string }>();
   const insets = useSafeAreaInsets();
   const { userId } = useAuth();
   const [selectedType, setSelectedType] = useState("photo");
@@ -68,7 +69,7 @@ export default function NewPostScreen() {
   } | null>(null);
   const [visible, setVisible] = useState(true);
   const [isPosting, setIsPosting] = useState(false);
-  const [audience, setAudience] = useState<VideoAudience>("everyone");
+  const [audience, setAudience] = useState<VideoAudience>(communityId ? "community" : "everyone");
   const [location, setLocation] = useState("");
   const [locationQuery, setLocationQuery] = useState("");
   const [locationFocused, setLocationFocused] = useState(false);
@@ -204,6 +205,8 @@ export default function NewPostScreen() {
         caption,
         mediaType,
         mediaPath,
+        audience: mediaType === "video" ? audience : "everyone",
+        communityId: communityId ?? null,
       });
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -275,6 +278,15 @@ export default function NewPostScreen() {
       </View>
 
       <ScrollView style={styles.body} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        {communityId ? (
+          <View style={styles.communityTarget}>
+            <Ionicons name="people-circle-outline" size={20} color="#D4E9CB" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.communityTargetLabel}>Posting in community</Text>
+              <Text style={styles.communityTargetName}>{communityName || "Community"}</Text>
+            </View>
+          </View>
+        ) : null}
         {/* Post type */}
         <View style={styles.section}>
           <Text style={styles.sectionLabel}>POST TYPE</Text>
@@ -470,6 +482,20 @@ const styles = StyleSheet.create({
   postButtonText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   postButtonTextDisabled: { color: "#636366" },
   body: { flex: 1 },
+  communityTarget: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#4A6741",
+    backgroundColor: "#182116",
+    padding: 11,
+  },
+  communityTargetLabel: { color: "#8AA477", fontSize: 11, fontWeight: "700", textTransform: "uppercase" },
+  communityTargetName: { color: "#FFFFFF", fontSize: 14, fontWeight: "700", marginTop: 2 },
   section: { paddingTop: 16 },
   sectionLabel: { color: "#636366", fontSize: 11, fontWeight: "600", letterSpacing: 0.5, paddingHorizontal: 16, marginBottom: 10 },
   typePills: { paddingHorizontal: 14, gap: 8 },

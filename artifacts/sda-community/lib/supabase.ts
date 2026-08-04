@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js/dist/module/index.js";
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? "";
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? "";
-const HAS_SUPABASE_CONFIG = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+export const HAS_SUPABASE_CONFIG = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 // Avoid crashing the app during startup when environment values are missing.
 const SAFE_SUPABASE_URL = HAS_SUPABASE_CONFIG
@@ -27,6 +27,24 @@ export const supabase = createClient(SAFE_SUPABASE_URL, SAFE_SUPABASE_ANON_KEY, 
     detectSessionInUrl: false,
   },
 });
+
+export function getBackendErrorMessage(error: unknown) {
+  if (!HAS_SUPABASE_CONFIG) {
+    return "Community services are not configured in this build.";
+  }
+
+  const message = error instanceof Error
+    ? error.message
+    : typeof (error as any)?.message === "string"
+      ? (error as any).message
+      : "";
+
+  if (/network request failed|failed to fetch|networkerror|load failed/i.test(message)) {
+    return "Community is temporarily offline. Pull to retry.";
+  }
+
+  return message || "Community could not refresh right now.";
+}
 
 export type SubscriptionPlan = "free" | "plus" | "premium";
 

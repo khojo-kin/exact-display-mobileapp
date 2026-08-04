@@ -13,7 +13,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "@react-navigation/native";
-import { fetchCommunities, fetchCommunityFeed, type CommunityItem, type CommunityPostItem } from "@/lib/community";
+import { fetchCommunitySnapshot, type CommunityItem, type CommunityPostItem } from "@/lib/community";
 import { useTheme } from "@/hooks/useTheme";
 
 const webBlur = Platform.OS === "web"
@@ -46,21 +46,19 @@ export default function CommunityScreen() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [communities, setCommunities] = useState<CommunityItem[]>([]);
   const [feed, setFeed] = useState<CommunityPostItem[]>([]);
 
   const load = useCallback(async () => {
-    setError(null);
+    setNotice(null);
     try {
-      const [communityRows, feedRows] = await Promise.all([
-        fetchCommunities(30),
-        fetchCommunityFeed(80),
-      ]);
-      setCommunities(communityRows);
-      setFeed(feedRows);
+      const snapshot = await fetchCommunitySnapshot(30, 80);
+      setCommunities(snapshot.communities);
+      setFeed(snapshot.feed);
+      setNotice(snapshot.notice ?? null);
     } catch (loadError: any) {
-      setError(loadError?.message ?? "Unable to load community content.");
+      setNotice(loadError?.message ?? "Community could not refresh right now.");
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -92,7 +90,15 @@ export default function CommunityScreen() {
         renderItem={({ item }) => (
           <TouchableOpacity
             style={styles.communityPill}
-            onPress={() => router.push({ pathname: "/community-detail", params: { id: item.id } })}
+            onPress={() => router.push({
+              pathname: "/community-detail",
+              params: {
+                id: item.id,
+                name: item.name,
+                description: item.description,
+                memberCount: String(item.memberCount),
+              },
+            })}
           >
             <Text style={styles.communityPillTitle} numberOfLines={1}>{item.name}</Text>
             <Text style={styles.communityPillMeta}>{item.memberCount} members</Text>
@@ -125,14 +131,19 @@ export default function CommunityScreen() {
       </View>
 
       <Text style={styles.sectionLabel}>Communities</Text>
+      {notice ? (
+        <TouchableOpacity style={styles.offlineBanner} onPress={load} activeOpacity={0.8}>
+          <Ionicons name="cloud-offline-outline" size={17} color="#D4E9CB" />
+          <Text style={styles.offlineText}>{notice}</Text>
+          <Text style={styles.retryText}>Retry</Text>
+        </TouchableOpacity>
+      ) : null}
       {communityStrip}
 
       <Text style={[styles.sectionLabel, { marginTop: 14 }]}>Community Feed</Text>
 
       {loading ? (
         <View style={styles.center}><Text style={styles.helper}>Loading community feed...</Text></View>
-      ) : error ? (
-        <View style={styles.center}><Text style={[styles.helper, { textAlign: "center" }]}>{error}</Text></View>
       ) : (
         <FlatList
           data={feed}
@@ -208,6 +219,21 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(28,28,34,0.76)",
   },
   emptyText: { color: "#8E8E93", fontSize: 13 },
+  offlineBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginHorizontal: 14,
+    marginBottom: 10,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(138,164,119,0.35)",
+    backgroundColor: "rgba(74,103,65,0.20)",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  offlineText: { color: "#D4E9CB", fontSize: 12, flex: 1, lineHeight: 17 },
+  retryText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   center: { alignItems: "center", justifyContent: "center", paddingTop: 42, paddingHorizontal: 20 },
   helper: { color: "#B3B3B8", fontSize: 14 },
   postCard: {

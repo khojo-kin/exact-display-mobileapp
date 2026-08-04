@@ -58,8 +58,8 @@ export function VideoPostsProvider({ children }: { children: React.ReactNode }) 
         mediaPath: post.mediaPath,
         mediaUrl: post.mediaUrl,
         createdAt: post.createdAt,
-        audience: "everyone",
-        communityName: undefined,
+        audience: post.audience,
+        communityName: post.communityId ? "Community" : undefined,
       }));
 
     setVideoPosts(onlyVideos);
@@ -120,6 +120,7 @@ export function VideoPostsProvider({ children }: { children: React.ReactNode }) 
       caption: post.caption,
       mediaType: "video",
       mediaPath,
+      audience: post.audience ?? "everyone",
     });
 
     await refreshVideoPosts();

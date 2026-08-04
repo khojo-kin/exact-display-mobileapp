@@ -28,6 +28,7 @@ import {
   PostComment,
   togglePostLike,
 } from "@/lib/posts";
+import { PostVideo } from "@/components/PostVideo";
 
 function timeAgo(value: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
@@ -168,7 +169,11 @@ export default function PostDetailScreen() {
             ])}><Feather name="more-horizontal" size={20} color="#8E8E93" /></TouchableOpacity>
           </View>
 
-          {post.mediaUrl ? <Image source={{ uri: post.mediaUrl }} style={styles.media} resizeMode="cover" /> : null}
+          {post.mediaUrl ? (
+            post.mediaType === "video"
+              ? <PostVideo uri={post.mediaUrl} style={styles.media} />
+              : <Image source={{ uri: post.mediaUrl }} style={styles.media} resizeMode="cover" />
+          ) : null}
 
           <View style={styles.actions}>
             <TouchableOpacity onPress={likePost} style={styles.action}><Ionicons name={post.liked ? "heart" : "heart-outline"} size={25} color={post.liked ? "#FF3B5B" : "#E5E5EA"} /></TouchableOpacity>

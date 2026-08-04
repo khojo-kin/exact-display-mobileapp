@@ -44,7 +44,7 @@ export default function ShortsSeeAllScreen() {
             </View>
           }
           renderItem={({ item }) => (
-            <TouchableOpacity style={styles.row} onPress={() => router.push("/shorts")}> 
+            <TouchableOpacity style={styles.row} onPress={() => router.push({ pathname: "/shorts", params: { id: item.id } })}>
               <View style={styles.thumb}>
                 <Ionicons name="play" size={16} color="#fff" />
               </View>
