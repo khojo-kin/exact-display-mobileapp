@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 import {
   View,
   Text,
@@ -18,6 +18,7 @@ import { useAuth } from "@clerk/clerk-expo";
 import { useAI } from "@/hooks/useAI";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useTheme } from "@/hooks/useTheme";
+import { useAccountPreferences } from "@/hooks/useAccountPreferences";
 
 interface SettingItem {
   id: string;
@@ -32,18 +33,19 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 120 : insets.bottom + 80;
-  const [pushEnabled, setPushEnabled] = useState(true);
   const { t } = useTheme();
   const { signOut } = useAuth();
   const { aiEnabled, setAiEnabled } = useAI();
   const { isPremium, privacyMode, readReceipts, setPrivacyMode, setReadReceipts } = useSubscription();
+  const { preferences, setPreference } = useAccountPreferences();
 
   const SETTINGS_SECTIONS = [
     {
       title: "Your Account",
       data: [
-        { id: "account", label: "Account", icon: "person-circle-outline", iconColor: "#6B7B5A", type: "nav" },
-        { id: "notifications", label: "Notifications", icon: "notifications-outline", iconColor: "#3B5BDB", type: "toggle", defaultOn: pushEnabled },
+        { id: "account", label: "Account Centre", icon: "person-circle-outline", iconColor: "#6B7B5A", type: "nav" },
+        { id: "professional", label: "Professional Account", icon: "briefcase-outline", iconColor: "#D4AF37", type: "nav" },
+        { id: "notifications", label: "Notifications", icon: "notifications-outline", iconColor: "#3B5BDB", type: "toggle", defaultOn: preferences.pushNotifications },
         { id: "privacy", label: "Privacy", icon: "lock-closed-outline", iconColor: "#B8860B", type: "nav" },
       ] as SettingItem[],
     },
@@ -53,6 +55,9 @@ export default function SettingsScreen() {
         { id: "ai", label: "AI Assistant", icon: "sparkles-outline", iconColor: "#6264A7", type: "toggle", defaultOn: aiEnabled },
         { id: "privacyMode", label: "Privacy Mode", icon: "shield-checkmark-outline", iconColor: "#3B5BDB", type: "toggle", defaultOn: privacyMode },
         { id: "readReceipts", label: "Read Receipts", icon: "mail-open-outline", iconColor: "#D4AF37", type: "toggle", defaultOn: readReceipts },
+        { id: "activityStatus", label: "Show Activity Status", icon: "radio-outline", iconColor: "#34C759", type: "toggle", defaultOn: preferences.activityStatus },
+        { id: "typingIndicators", label: "Typing Indicators", icon: "ellipsis-horizontal-circle-outline", iconColor: "#6264A7", type: "toggle", defaultOn: preferences.typingIndicators },
+        { id: "messagePreviews", label: "Message Previews", icon: "chatbox-ellipses-outline", iconColor: "#3B5BDB", type: "toggle", defaultOn: preferences.messagePreviews },
         { id: "accessibility", label: "Accessibility", icon: "eye-outline", iconColor: "#0E7B5B", type: "nav" },
         { id: "language", label: "Language & Region", icon: "globe-outline", iconColor: "#C85200", type: "nav" },
       ] as SettingItem[],
@@ -99,8 +104,9 @@ export default function SettingsScreen() {
     Haptics.selectionAsync();
     switch (item.id) {
       case "account":
-        router.push("/edit-profile");
+        router.push("/account-settings" as any);
         break;
+      case "professional": router.push("/professional-account" as any); break;
       case "privacy": router.push("/privacy-settings"); break;
       case "accessibility":
         router.push("/accessibility");
@@ -168,7 +174,7 @@ export default function SettingsScreen() {
         renderItem={({ item, index, section }) => {
           const isFirst = index === 0;
           const isLast = index === section.data.length - 1;
-          const isToggle = item.id === "notifications" || item.id === "ai" || item.id === "privacyMode" || item.id === "readReceipts";
+          const isToggle = ["notifications", "ai", "privacyMode", "readReceipts", "activityStatus", "typingIndicators", "messagePreviews"].includes(item.id);
           const isPremiumLocked = (item.id === "privacyMode" || item.id === "readReceipts") && !isPremium;
           const isDanger = item.type === "danger";
 
@@ -197,17 +203,23 @@ export default function SettingsScreen() {
                 ) : (
                   <Switch
                     value={
-                      item.id === "notifications" ? pushEnabled
+                      item.id === "notifications" ? preferences.pushNotifications
                         : item.id === "ai" ? aiEnabled
                         : item.id === "privacyMode" ? privacyMode
-                        : readReceipts
+                        : item.id === "readReceipts" ? readReceipts
+                        : item.id === "activityStatus" ? preferences.activityStatus
+                        : item.id === "typingIndicators" ? preferences.typingIndicators
+                        : preferences.messagePreviews
                     }
                     onValueChange={(v) => {
                       Haptics.selectionAsync();
-                      if (item.id === "notifications") setPushEnabled(v);
+                      if (item.id === "notifications") setPreference("pushNotifications", v);
                       else if (item.id === "ai") setAiEnabled(v);
                       else if (item.id === "privacyMode") setPrivacyMode(v);
                       else if (item.id === "readReceipts") setReadReceipts(v);
+                      else if (item.id === "activityStatus") setPreference("activityStatus", v);
+                      else if (item.id === "typingIndicators") setPreference("typingIndicators", v);
+                      else if (item.id === "messagePreviews") setPreference("messagePreviews", v);
                     }}
                     trackColor={{ false: t.borderLight, true: t.accent }}
                     thumbColor="#FFFFFF"

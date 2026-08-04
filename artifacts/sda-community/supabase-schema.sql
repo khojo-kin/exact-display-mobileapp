@@ -22,8 +22,14 @@ CREATE TABLE IF NOT EXISTS profiles (
   username       text UNIQUE,
   bio            text,
   avatar_url     text,
+  email          text,
+  pronouns       text,
   website        text,
   phone          text,
+  account_type   text NOT NULL DEFAULT 'personal' CHECK (account_type IN ('personal', 'creator', 'business')),
+  category       text,
+  show_contact_info boolean NOT NULL DEFAULT false,
+  last_seen_at   timestamptz,
   is_private     boolean NOT NULL DEFAULT false,
   is_verified    boolean NOT NULL DEFAULT false,
   follower_count integer NOT NULL DEFAULT 0,
@@ -32,6 +38,25 @@ CREATE TABLE IF NOT EXISTS profiles (
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz NOT NULL DEFAULT now()
 );
+
+-- Keep existing projects upgradeable when this schema is re-run.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS email text;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS pronouns text;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS account_type text NOT NULL DEFAULT 'personal';
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS category text;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS show_contact_info boolean NOT NULL DEFAULT false;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS last_seen_at timestamptz;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_account_type_check'
+  ) THEN
+    ALTER TABLE profiles
+      ADD CONSTRAINT profiles_account_type_check
+      CHECK (account_type IN ('personal', 'creator', 'business'));
+  END IF;
+END $$;
 
 -- NOTE: RLS is intentionally left OFF for profiles because auth is
 -- handled by Clerk (not Supabase Auth). Row-level security will not

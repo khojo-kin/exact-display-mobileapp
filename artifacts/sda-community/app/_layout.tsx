@@ -24,6 +24,8 @@ import { STRIPE_PUBLISHABLE_KEY } from "@/lib/stripe";
 import { ThemeProvider } from "@/hooks/useTheme";
 import { SessionProvider, useSession } from "@/lib/session";
 import { useProfileSync } from "@/hooks/useProfileSync";
+import { AccountPreferencesProvider } from "@/hooks/useAccountPreferences";
+import { PresenceProvider } from "@/hooks/usePresence";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -60,6 +62,14 @@ function RootLayoutNav() {
       />
       <Stack.Screen
         name="edit-profile"
+        options={{ headerShown: false, presentation: "card" }}
+      />
+      <Stack.Screen
+        name="account-settings"
+        options={{ headerShown: false, presentation: "card" }}
+      />
+      <Stack.Screen
+        name="professional-account"
         options={{ headerShown: false, presentation: "card" }}
       />
       <Stack.Screen
@@ -207,7 +217,11 @@ export default function RootLayout() {
               <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#0A0A0A" }}>
                 <KeyboardProvider>
                   <SessionProvider>
-                    <AppBootstrap />
+                    <AccountPreferencesProvider>
+                      <PresenceProvider>
+                        <AppBootstrap />
+                      </PresenceProvider>
+                    </AccountPreferencesProvider>
                   </SessionProvider>
                 </KeyboardProvider>
               </GestureHandlerRootView>
