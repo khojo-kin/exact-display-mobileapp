@@ -12,6 +12,7 @@ import {
   TouchableOpacity,
   View,
   Pressable,
+  Linking,
 } from "react-native";
 import { Ionicons, Feather } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -23,6 +24,8 @@ import { fetchPostsByUserId, type FeedPost } from "@/lib/posts";
 import { fetchProfileByNameOrId, fetchSuggestedProfiles, type AppProfile } from "@/lib/profiles";
 import { ensureDirectConversation } from "@/lib/chat";
 import { followUser, unfollowUser, checkIsFollowing, getFollowingIds } from "@/lib/follows";
+import { usePresence } from "@/hooks/usePresence";
+import { PresenceDot } from "@/components/PresenceDot";
 
 const { width: SCREEN_W } = Dimensions.get("window");
 const GRID_SIZE = (SCREEN_W - 4) / 3;
@@ -40,6 +43,7 @@ export default function UserProfileScreen() {
   const { name, id } = useLocalSearchParams<{ name?: string; id?: string }>();
   const insets = useSafeAreaInsets();
   const { userId } = useAuth();
+  const { isOnline } = usePresence();
   const topPad = Platform.OS === "web" ? 20 : insets.top;
 
   const [loading, setLoading] = useState(true);
@@ -203,6 +207,7 @@ export default function UserProfileScreen() {
                 ) : (
                   <Text style={styles.avatarText}>{initials(profile.fullName)}</Text>
                 )}
+                <View style={styles.presenceWrap}><PresenceDot online={isOnline(profile.id)} size={12} /></View>
               </View>
 
               <View style={styles.statsCol}>
@@ -222,8 +227,26 @@ export default function UserProfileScreen() {
             </View>
 
             <View style={styles.bioSection}>
-              <Text style={styles.profileName}>{profile.fullName}</Text>
+              <View style={styles.nameLine}>
+                <Text style={styles.profileName}>{profile.fullName}</Text>
+                {profile.isVerified ? <Ionicons name="checkmark-circle" size={15} color="#4B7BEC" /> : null}
+                {profile.pronouns ? <Text style={styles.pronouns}>{profile.pronouns}</Text> : null}
+              </View>
+              {profile.accountType !== "personal" ? (
+                <View style={styles.professionalLine}>
+                  <Ionicons name={profile.accountType === "business" ? "storefront-outline" : "sparkles-outline"} size={13} color="#8AA477" />
+                  <Text style={styles.professionalText}>{profile.category || "Professional"}</Text>
+                  <Text style={styles.accountTypeText}>{profile.accountType}</Text>
+                </View>
+              ) : null}
               {profile.bio ? <Text style={styles.bioText}>{profile.bio}</Text> : null}
+              {profile.website ? (
+                <TouchableOpacity style={styles.websiteRow} onPress={() => Linking.openURL(/^https?:\/\//i.test(profile.website!) ? profile.website! : `https://${profile.website}`)}>
+                  <Feather name="link" size={13} color="#8AA477" />
+                  <Text style={styles.websiteText}>{profile.website.replace(/^https?:\/\//i, "")}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {isOnline(profile.id) ? <Text style={styles.activeNow}>Active now</Text> : null}
             </View>
 
             <View style={styles.actionRow}>
@@ -241,6 +264,11 @@ export default function UserProfileScreen() {
                 <Ionicons name="chatbubble-outline" size={15} color="#FFF" />
                 <Text style={styles.messageBtnText}>Message</Text>
               </TouchableOpacity>
+              {profile.showContactInfo && profile.email ? (
+                <TouchableOpacity style={styles.contactBtn} onPress={() => Linking.openURL(`mailto:${profile.email}`)}>
+                  <Ionicons name="mail-outline" size={17} color="#FFF" />
+                </TouchableOpacity>
+              ) : null}
             </View>
 
             <View style={styles.tabBar}>
@@ -352,13 +380,22 @@ const styles = StyleSheet.create({
   },
   avatarImage: { width: "100%", height: "100%", borderRadius: 43 },
   avatarText: { color: "#FFF", fontSize: 30, fontWeight: "700" },
+  presenceWrap: { position: "absolute", right: -3, bottom: 2 },
   statsCol: { flex: 1, flexDirection: "row", justifyContent: "space-around" },
   statBlock: { alignItems: "center" },
   statValue: { color: "#FFFFFF", fontSize: 18, fontWeight: "700" },
   statLabel: { color: "#8E8E93", fontSize: 12, marginTop: 2 },
   bioSection: { paddingHorizontal: 16, paddingBottom: 14, gap: 4 },
   profileName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: 5 },
+  pronouns: { color: "#8E8E93", fontSize: 12 },
+  professionalLine: { flexDirection: "row", alignItems: "center", gap: 5 },
+  professionalText: { color: "#8AA477", fontSize: 12, fontWeight: "700" },
+  accountTypeText: { color: "#8E8E93", fontSize: 11, textTransform: "capitalize" },
   bioText: { color: "#AEAEB2", fontSize: 13, lineHeight: 18 },
+  websiteRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  websiteText: { color: "#8AA477", fontSize: 12, fontWeight: "600" },
+  activeNow: { color: "#34C759", fontSize: 11, fontWeight: "700" },
   actionRow: { flexDirection: "row", gap: 8, paddingHorizontal: 16, marginBottom: 16 },
   followBtn: {
     flex: 1,
@@ -388,6 +425,7 @@ const styles = StyleSheet.create({
     borderColor: "#3C3C3E",
   },
   messageBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  contactBtn: { width: 40, alignItems: "center", justifyContent: "center", backgroundColor: "#1C1C1E", borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: "#3C3C3E" },
   tabBar: {
     flexDirection: "row",
     borderTopWidth: StyleSheet.hairlineWidth,

@@ -12,6 +12,8 @@ import {
   View,
   Image,
   Dimensions,
+  Linking,
+  Share,
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -47,7 +49,7 @@ export default function ProfileScreen() {
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [followerCount, setFollowerCount] = useState<number | null>(null);
   const [followingCount, setFollowingCount] = useState<number | null>(null);
-  const [profile, setProfile] = useState<{ fullName: string; username?: string; bio?: string; avatarUrl?: string } | null>(null);
+  const [profile, setProfile] = useState<AppProfile | null>(null);
   const [suggested, setSuggested] = useState<AppProfile[]>([]);
   const [followedIds, setFollowedIds] = useState<Set<string>>(new Set());
   const [followingInProgress, setFollowingInProgress] = useState<Set<string>>(new Set());
@@ -70,19 +72,14 @@ export default function ProfileScreen() {
         supabase.from("follows").select("*", { count: "exact", head: true }).eq("follower_id", userId),
       ]);
 
-      const resolvedProfile = profileRow
-        ? {
-            fullName: profileRow.fullName,
-            username: profileRow.username,
-            bio: profileRow.bio,
-            avatarUrl: profileRow.avatarUrl,
-          }
-        : {
-            fullName: "Member",
-            username: undefined,
-            bio: undefined,
-            avatarUrl: undefined,
-          };
+      const resolvedProfile: AppProfile = profileRow ?? {
+        id: userId,
+        fullName: "Member",
+        accountType: "personal",
+        showContactInfo: false,
+        isPrivate: false,
+        isVerified: false,
+      };
       setProfile(resolvedProfile);
       setPosts(userPosts);
       if (followersRes.count != null) setFollowerCount(followersRes.count);
@@ -146,6 +143,17 @@ export default function ProfileScreen() {
     }
   }
 
+  async function shareProfile() {
+    const handle = profile?.username ? `@${profile.username}` : headerName;
+    await Share.share({ message: `Follow ${handle} on SDA Community.` });
+  }
+
+  function openWebsite() {
+    if (!profile?.website) return;
+    const url = /^https?:\/\//i.test(profile.website) ? profile.website : `https://${profile.website}`;
+    Linking.openURL(url).catch(() => undefined);
+  }
+
   return (
     <View style={[styles.container, { backgroundColor: t.bg }]}> 
       <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
@@ -190,8 +198,31 @@ export default function ProfileScreen() {
         </View>
 
         <View style={styles.bioSection}>
-          <Text style={[styles.profileName, { color: t.text }]}>{headerName}</Text>
+          <View style={styles.nameLine}>
+            <Text style={[styles.profileName, { color: t.text }]}>{headerName}</Text>
+            {profile?.isVerified ? <Ionicons name="checkmark-circle" size={15} color="#4B7BEC" /> : null}
+            {profile?.pronouns ? <Text style={[styles.pronouns, { color: t.subtext }]}>{profile.pronouns}</Text> : null}
+          </View>
+          {profile?.accountType !== "personal" ? (
+            <View style={styles.professionalLine}>
+              <Ionicons name={profile?.accountType === "business" ? "storefront-outline" : "sparkles-outline"} size={13} color={t.accent} />
+              <Text style={[styles.professionalText, { color: t.accent }]}>{profile?.category || "Professional"}</Text>
+              <Text style={[styles.accountTypeText, { color: t.subtext }]}>{profile?.accountType}</Text>
+            </View>
+          ) : null}
           {profile?.bio ? <Text style={[styles.bioText, { color: t.subtext }]}>{profile.bio}</Text> : null}
+          {profile?.website ? (
+            <TouchableOpacity onPress={openWebsite} style={styles.websiteRow}>
+              <Feather name="link" size={13} color={t.accent} />
+              <Text style={[styles.websiteText, { color: t.accent }]} numberOfLines={1}>{profile.website.replace(/^https?:\/\//i, "")}</Text>
+            </TouchableOpacity>
+          ) : null}
+          {profile?.showContactInfo && (profile.email || profile.phone) ? (
+            <View style={styles.contactRow}>
+              {profile.email ? <Text style={[styles.contactText, { color: t.subtext }]}>{profile.email}</Text> : null}
+              {profile.phone ? <Text style={[styles.contactText, { color: t.subtext }]}>{profile.phone}</Text> : null}
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.actionRow}>
@@ -203,9 +234,15 @@ export default function ProfileScreen() {
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.editProfileBtn, { backgroundColor: t.card, borderColor: t.border }]}
-            onPress={() => router.push("/resources")}
+            onPress={shareProfile}
           >
-            <Text style={[styles.editProfileText, { color: t.text }]}>Resources</Text>
+            <Text style={[styles.editProfileText, { color: t.text }]}>Share Profile</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.squareActionBtn, { backgroundColor: t.card, borderColor: t.border }]}
+            onPress={() => router.push(profile?.accountType !== "personal" ? "/professional-account" as any : "/resources")}
+          >
+            <Ionicons name={profile?.accountType !== "personal" ? "analytics-outline" : "bookmark-outline"} size={17} color={t.text} />
           </TouchableOpacity>
         </View>
 
@@ -344,7 +381,16 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   profileName: { fontSize: 15, fontWeight: "700" },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: 5 },
+  pronouns: { fontSize: 12, marginLeft: 2 },
+  professionalLine: { flexDirection: "row", alignItems: "center", gap: 5 },
+  professionalText: { fontSize: 12, fontWeight: "700" },
+  accountTypeText: { fontSize: 11, textTransform: "capitalize" },
   bioText: { fontSize: 13, lineHeight: 18 },
+  websiteRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 1 },
+  websiteText: { fontSize: 12, fontWeight: "600", flexShrink: 1 },
+  contactRow: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 2 },
+  contactText: { fontSize: 11 },
   actionRow: {
     flexDirection: "row",
     gap: 8,
@@ -359,6 +405,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   editProfileText: { fontSize: 13, fontWeight: "600" },
+  squareActionBtn: { width: 38, borderRadius: 10, alignItems: "center", justifyContent: "center", borderWidth: StyleSheet.hairlineWidth },
   tabBar: {
     flexDirection: "row",
     borderTopWidth: StyleSheet.hairlineWidth,

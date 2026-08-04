@@ -3,7 +3,11 @@ import { supabase } from "@/lib/supabase";
 export interface ConversationListItem {
   id: string;
   title: string;
+  isGroup: boolean;
   participantIds: string[];
+  otherUserId?: string;
+  avatarUrl?: string;
+  lastSeenAt?: string;
   lastMessage: string;
   lastMessageAt: string;
   unreadCount: number;
@@ -30,7 +34,7 @@ export async function fetchConversations(userId: string): Promise<ConversationLi
 
   const { data: conversations, error: conversationError } = await supabase
     .from("conversations")
-    .select("id, title, updated_at")
+    .select("id, title, is_group, updated_at")
     .in("id", conversationIds)
     .order("updated_at", { ascending: false });
 
@@ -42,6 +46,18 @@ export async function fetchConversations(userId: string): Promise<ConversationLi
     .in("conversation_id", conversationIds);
 
   if (participantError) throw participantError;
+
+  const profileIds = Array.from(new Set((participants ?? []).map((row: any) => row.user_id).filter(Boolean)));
+  const { data: profileRows, error: profileError } = profileIds.length
+    ? await supabase
+        .from("profiles")
+        .select("id,full_name,username,avatar_url,last_seen_at")
+        .in("id", profileIds)
+    : { data: [], error: null };
+
+  if (profileError) throw profileError;
+
+  const profileMap = new Map((profileRows ?? []).map((row: any) => [row.id as string, row]));
 
   const { data: messages, error: messageError } = await supabase
     .from("messages")
@@ -85,10 +101,21 @@ export async function fetchConversations(userId: string): Promise<ConversationLi
 
   return (conversations ?? []).map((conversation: any) => {
     const latest = latestMessageMap.get(conversation.id);
+    const participantIds = participantMap.get(conversation.id) ?? [];
+    const otherUserId = participantIds.find((participantId) => participantId !== userId);
+    const otherProfile = otherUserId ? profileMap.get(otherUserId) : undefined;
+    const isGroup = Boolean(conversation.is_group || participantIds.length > 2);
+    const resolvedTitle = isGroup
+      ? conversation.title ?? `${participantIds.length} members`
+      : otherProfile?.full_name || otherProfile?.username || conversation.title || "Conversation";
     return {
       id: conversation.id,
-      title: conversation.title ?? "Conversation",
-      participantIds: participantMap.get(conversation.id) ?? [],
+      title: resolvedTitle,
+      isGroup,
+      participantIds,
+      otherUserId: isGroup ? undefined : otherUserId,
+      avatarUrl: isGroup ? undefined : otherProfile?.avatar_url ?? undefined,
+      lastSeenAt: isGroup ? undefined : otherProfile?.last_seen_at ?? undefined,
       lastMessage: latest?.content ?? "No messages yet",
       lastMessageAt: latest?.created_at ?? conversation.updated_at,
       unreadCount: unreadMap.get(conversation.id) ?? 0,

@@ -1,244 +1,258 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  TextInput,
-  Platform,
-  StatusBar,
-  Switch,
-  KeyboardAvoidingView,
+  ActivityIndicator,
   Alert,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as ImagePicker from "expo-image-picker";
+import { useAuth, useUser } from "@clerk/clerk-expo";
 import { useTheme } from "@/hooks/useTheme";
+import { useSession } from "@/lib/session";
+import {
+  fetchProfileById,
+  updateProfile,
+  uploadProfileAvatar,
+  type ProfileAccountType,
+} from "@/lib/profiles";
 
-const NAME_LOCK_KEY = "profile.name.lock.until";
-const USERNAME_LOCK_KEY = "profile.username.lock.until";
-const INITIAL_NAME = "Maria Santos";
-const INITIAL_USERNAME = "mariasantos";
+function initials(name: string) {
+  return name.split(" ").filter(Boolean).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "M";
+}
 
 export default function EditProfileScreen() {
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPad = Platform.OS === "web" ? 120 : insets.bottom + 16;
+  const bottomPad = Platform.OS === "web" ? 120 : insets.bottom + 20;
   const { t } = useTheme();
-  const theme = {
-    background: t.bg,
-    text: t.text,
-    subtext: t.subtext,
-    card: t.card,
-    border: t.border,
-    accent: t.accent,
-    accentDark: t.accentDark,
-    headerBorder: t.headerBorder,
-  };
+  const { userId } = useAuth();
+  const { user } = useUser();
+  const { updateSession } = useSession();
 
-  const [name, setName] = useState(INITIAL_NAME);
-  const [username, setUsername] = useState(INITIAL_USERNAME);
-  const [pronouns, setPronouns] = useState("she/her");
-  const [bio, setBio] = useState("SDA member since 2019 · Daily Word devotee 🙏");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
+  const [pronouns, setPronouns] = useState("");
+  const [bio, setBio] = useState("");
   const [website, setWebsite] = useState("");
-  const [email, setEmail] = useState("maria.santos@sda.org");
+  const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | undefined>();
   const [privateAccount, setPrivateAccount] = useState(false);
-  const [nameLockedUntil, setNameLockedUntil] = useState<number | null>(null);
-  const [usernameLockedUntil, setUsernameLockedUntil] = useState<number | null>(null);
+  const [showContactInfo, setShowContactInfo] = useState(false);
+  const [accountType, setAccountType] = useState<ProfileAccountType>("personal");
+  const [category, setCategory] = useState("");
 
   useEffect(() => {
-    (async () => {
-      const [storedNameLock, storedUsernameLock] = await Promise.all([
-        AsyncStorage.getItem(NAME_LOCK_KEY),
-        AsyncStorage.getItem(USERNAME_LOCK_KEY),
-      ]);
-      if (storedNameLock) setNameLockedUntil(Number(storedNameLock));
-      if (storedUsernameLock) setUsernameLockedUntil(Number(storedUsernameLock));
-    })();
-  }, []);
+    let active = true;
+    async function loadProfile() {
+      if (!userId) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const profile = await fetchProfileById(userId);
+        if (!active) return;
+        setName(profile?.fullName || user?.fullName || "Member");
+        setUsername(profile?.username || user?.username || "member");
+        setPronouns(profile?.pronouns || "");
+        setBio(profile?.bio || "");
+        setWebsite(profile?.website || "");
+        setEmail(profile?.email || user?.primaryEmailAddress?.emailAddress || "");
+        setPhone(profile?.phone || "");
+        setAvatarUrl(profile?.avatarUrl || user?.imageUrl || undefined);
+        setPrivateAccount(profile?.isPrivate ?? false);
+        setShowContactInfo(profile?.showContactInfo ?? false);
+        setAccountType(profile?.accountType ?? "personal");
+        setCategory(profile?.category || "");
+      } catch (error: any) {
+        Alert.alert("Profile unavailable", error?.message ?? "We could not load your profile.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadProfile();
+    return () => {
+      active = false;
+    };
+  }, [user?.fullName, user?.imageUrl, user?.primaryEmailAddress?.emailAddress, user?.username, userId]);
 
-  const now = Date.now();
-  const canEditName = !nameLockedUntil || now >= nameLockedUntil;
-  const canEditUsername = !usernameLockedUntil || now >= usernameLockedUntil;
+  const accountLabel = useMemo(
+    () => accountType === "personal" ? "Personal account" : `${accountType[0].toUpperCase()}${accountType.slice(1)} account`,
+    [accountType]
+  );
 
-  function daysRemaining(lockUntil: number | null) {
-    if (!lockUntil) return 0;
-    const diff = lockUntil - Date.now();
-    if (diff <= 0) return 0;
-    return Math.ceil(diff / (24 * 60 * 60 * 1000));
-  }
-
-  function handleNameChange(value: string) {
-    if (!canEditName) {
-      Alert.alert("Name locked", `You can change your name again in ${daysRemaining(nameLockedUntil)} day(s).`);
+  async function choosePhoto() {
+    if (!userId || uploadingPhoto) return;
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert("Photos permission needed", "Allow photo access to choose a profile picture.");
       return;
     }
-    setName(value);
-  }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.82,
+    });
+    if (result.canceled || !result.assets[0]) return;
 
-  function handleUsernameChange(value: string) {
-    if (!canEditUsername) {
-      Alert.alert("Username locked", `You can change your username again in ${daysRemaining(usernameLockedUntil)} day(s).`);
-      return;
+    setUploadingPhoto(true);
+    try {
+      const asset = result.assets[0];
+      const publicUrl = await uploadProfileAvatar({
+        userId,
+        uri: asset.uri,
+        fileName: asset.fileName,
+        mimeType: asset.mimeType,
+      });
+      setAvatarUrl(publicUrl);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (error: any) {
+      Alert.alert("Photo upload failed", error?.message ?? "Please try a different photo.");
+    } finally {
+      setUploadingPhoto(false);
     }
-    setUsername(value.replace(/\s+/g, "").toLowerCase());
   }
 
   async function handleDone() {
-    const updates: Promise<void>[] = [];
-    const updatedNow = Date.now();
-    if (name.trim() !== INITIAL_NAME && canEditName) {
-      updates.push(AsyncStorage.setItem(NAME_LOCK_KEY, String(updatedNow + 7 * 24 * 60 * 60 * 1000)));
+    if (!userId || saving) return;
+    setSaving(true);
+    try {
+      const saved = await updateProfile(userId, {
+        fullName: name,
+        username,
+        pronouns,
+        bio,
+        website,
+        email,
+        phone,
+        avatarUrl,
+        isPrivate: privateAccount,
+        showContactInfo,
+        accountType,
+        category,
+      });
+      await updateSession({
+        fullName: saved.fullName,
+        username: saved.username,
+        imageUrl: saved.avatarUrl,
+        firstName: saved.fullName.split(" ")[0],
+      });
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      router.back();
+    } catch (error: any) {
+      Alert.alert("Could not save profile", error?.message ?? "Please check your details and try again.");
+    } finally {
+      setSaving(false);
     }
-    if (username.trim() !== INITIAL_USERNAME && canEditUsername) {
-      updates.push(AsyncStorage.setItem(USERNAME_LOCK_KEY, String(updatedNow + 30 * 24 * 60 * 60 * 1000)));
-    }
-    if (updates.length) await Promise.all(updates);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    router.back();
+  }
+
+  if (loading) {
+    return (
+      <View style={[styles.container, styles.center, { backgroundColor: t.bg }]}>
+        <ActivityIndicator color={t.accent} />
+        <Text style={[styles.loadingText, { color: t.subtext }]}>Loading your profile…</Text>
+      </View>
+    );
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}> 
-      <StatusBar barStyle={t.statusBar} backgroundColor={theme.background} />
-      <View style={[styles.header, { paddingTop: topPad, borderBottomColor: theme.headerBorder, backgroundColor: theme.background }]}> 
-        <TouchableOpacity onPress={() => router.back()}>
-          <Text style={[styles.cancelText, { color: theme.subtext }]}>Cancel</Text>
+    <View style={[styles.container, { backgroundColor: t.bg }]}>
+      <StatusBar barStyle={t.statusBar} backgroundColor={t.bg} />
+      <View style={[styles.header, { paddingTop: topPad, borderBottomColor: t.headerBorder, backgroundColor: t.bg }]}>
+        <TouchableOpacity onPress={() => router.back()} disabled={saving}>
+          <Text style={[styles.cancelText, { color: t.subtext }]}>Cancel</Text>
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.text }]}>Edit profile</Text>
-        <TouchableOpacity style={[styles.doneBtn, { backgroundColor: theme.accent }]} onPress={handleDone}>
-          <Text style={styles.doneBtnText}>Done</Text>
+        <Text style={[styles.headerTitle, { color: t.text }]}>Edit profile</Text>
+        <TouchableOpacity style={[styles.doneBtn, { backgroundColor: t.accent }, saving && styles.disabled]} onPress={handleDone} disabled={saving}>
+          {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.doneBtnText}>Done</Text>}
         </TouchableOpacity>
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: bottomPad }}
           keyboardShouldPersistTaps="handled"
         >
-          <View style={[styles.avatarSection, { borderBottomColor: theme.border }]}> 
-            <View style={[styles.avatarCircle, { borderColor: theme.card }] }>
-              <Text style={styles.avatarText}>MS</Text>
-              <View style={[styles.cameraOverlay, { backgroundColor: theme.accentDark, borderColor: theme.background }] }>
-                <Feather name="camera" size={13} color="#FFFFFF" />
+          <View style={[styles.avatarSection, { borderBottomColor: t.border }]}>
+            <TouchableOpacity style={styles.avatarButton} onPress={choosePhoto} activeOpacity={0.8}>
+              <View style={[styles.avatarCircle, { borderColor: t.card, backgroundColor: t.accentDark }]}>
+                {avatarUrl ? <Image source={{ uri: avatarUrl }} style={styles.avatarImage} /> : <Text style={styles.avatarText}>{initials(name)}</Text>}
+                <View style={[styles.cameraOverlay, { backgroundColor: t.card, borderColor: t.bg }]}>
+                  {uploadingPhoto ? <ActivityIndicator size="small" color={t.text} /> : <Feather name="camera" size={13} color={t.text} />}
+                </View>
               </View>
-            </View>
-            <TouchableOpacity onPress={() => Alert.alert("Edit Photo", "Photo upload coming soon.", [{ text: "OK" }])}>
-              <Text style={[styles.editPhotoText, { color: theme.accent }]}>Edit photo</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={choosePhoto} disabled={uploadingPhoto}>
+              <Text style={[styles.editPhotoText, { color: t.accent }]}>{uploadingPhoto ? "Uploading…" : "Change profile photo"}</Text>
             </TouchableOpacity>
           </View>
 
-          <View style={[styles.section, { backgroundColor: theme.card }]}> 
-            <FieldRow
-              label="Name"
-              value={name}
-              onChangeText={handleNameChange}
-              placeholder="Your name"
-              editable={canEditName}
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-            />
-            <FieldRow
-              label="Username"
-              value={username}
-              onChangeText={handleUsernameChange}
-              placeholder="Username"
-              editable={canEditUsername}
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-            />
-            <FieldRow
-              label="Pronouns"
-              value={pronouns}
-              onChangeText={setPronouns}
-              placeholder="Add pronouns"
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-              isLast
-            />
-          </View>
-          <Text style={[styles.limitHint, { color: theme.subtext }]}> 
-            {canEditName
-              ? "Name can be changed once every 7 days."
-              : `Name can be changed again in ${daysRemaining(nameLockedUntil)} day(s).`}
-          </Text>
-          <Text style={[styles.limitHint, { color: theme.subtext }]}> 
-            {canEditUsername
-              ? "Username can be changed once every 30 days."
-              : `Username can be changed again in ${daysRemaining(usernameLockedUntil)} day(s).`}
-          </Text>
-
-          <View style={[styles.section, { backgroundColor: theme.card }]}> 
-            <FieldRow
-              label="Bio"
-              value={bio}
-              onChangeText={setBio}
-              placeholder="Write a bio..."
-              multiline
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-            />
-            <FieldRow
-              label="Website"
-              value={website}
-              onChangeText={setWebsite}
-              placeholder="Add a link"
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-              isLast
-            />
-          </View>
-
-          <Text style={[styles.sectionHeader, { color: theme.subtext }]}>Contact info</Text>
-          <View style={[styles.section, { backgroundColor: theme.card }]}> 
-            <FieldRow
-              label="Email"
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email address"
-              keyboardType="email-address"
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-            />
-            <FieldRow
-              label="Phone"
-              value={phone}
-              onChangeText={setPhone}
-              placeholder="Phone number"
-              keyboardType="phone-pad"
-              tint={{ text: theme.text, subtext: theme.subtext, border: theme.border }}
-              isLast
-            />
-          </View>
-
-          <Text style={[styles.sectionHeader, { color: theme.subtext }]}>Privacy</Text>
-          <View style={[styles.section, { backgroundColor: theme.card }]}> 
-            <View style={[styles.fieldRow, styles.fieldRowLast]}>
-              <View style={styles.fieldLeft}>
-                <Text style={[styles.fieldLabel, { color: theme.subtext }]}>Private account</Text>
-                <Text style={[styles.fieldSubtitle, { color: theme.subtext }]}>Only approved followers see your posts</Text>
-              </View>
-              <Switch
-                value={privateAccount}
-                onValueChange={(v) => { Haptics.selectionAsync(); setPrivateAccount(v); }}
-                trackColor={{ false: "#3A3A3C", true: theme.accent }}
-                thumbColor="#FFFFFF"
-              />
+          <Text style={[styles.sectionHeader, { color: t.subtext }]}>Professional identity</Text>
+          <TouchableOpacity
+            style={[styles.professionalCard, { backgroundColor: t.card, borderColor: t.border }]}
+            onPress={() => router.push("/professional-account" as any)}
+          >
+            <View style={[styles.professionalIcon, { backgroundColor: t.accent + "22" }]}>
+              <Ionicons name="briefcase-outline" size={20} color={t.accent} />
             </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.professionalTitle, { color: t.text }]}>{accountLabel}</Text>
+              <Text style={[styles.professionalSubtitle, { color: t.subtext }]}>{category || "Choose category and professional tools"}</Text>
+            </View>
+            <Feather name="chevron-right" size={18} color={t.subtext} />
+          </TouchableOpacity>
+
+          <Text style={[styles.sectionHeader, { color: t.subtext }]}>Public profile</Text>
+          <View style={[styles.section, { backgroundColor: t.card }]}>
+            <FieldRow label="Name" value={name} onChangeText={setName} placeholder="Your name" tint={t} />
+            <FieldRow label="Username" value={username} onChangeText={(value) => setUsername(value.replace(/\s+/g, "").toLowerCase())} placeholder="Username" autoCapitalize="none" tint={t} />
+            <FieldRow label="Pronouns" value={pronouns} onChangeText={setPronouns} placeholder="Add pronouns" tint={t} />
+            <FieldRow label="Bio" value={bio} onChangeText={(value) => setBio(value.slice(0, 150))} placeholder="Write a bio…" multiline tint={t} />
+            <FieldRow label="Website" value={website} onChangeText={setWebsite} placeholder="https://" autoCapitalize="none" tint={t} isLast />
+          </View>
+          <Text style={[styles.countHint, { color: t.subtext }]}>{bio.length}/150</Text>
+
+          <Text style={[styles.sectionHeader, { color: t.subtext }]}>Contact information</Text>
+          <View style={[styles.section, { backgroundColor: t.card }]}>
+            <FieldRow label="Email" value={email} onChangeText={setEmail} placeholder="Email address" keyboardType="email-address" autoCapitalize="none" tint={t} />
+            <FieldRow label="Phone" value={phone} onChangeText={setPhone} placeholder="Phone number" keyboardType="phone-pad" tint={t} isLast />
           </View>
 
-          <Text style={[styles.sectionHeader, { color: theme.subtext }]}>Personal information</Text>
-          <View style={[styles.section, { backgroundColor: theme.card }]}> 
-            <TouchableOpacity style={[styles.fieldRow, styles.fieldRowLast]} activeOpacity={0.7} onPress={() => Alert.alert("Personal Information", "Birthday and gender settings coming soon.", [{ text: "OK" }])}>
-              <View style={styles.fieldLeft}>
-                <Text style={[styles.fieldLabel, { color: theme.subtext }]}>Personal information</Text>
-                <Text style={[styles.fieldSubtitle, { color: theme.subtext }]}>Manage your birthday and gender</Text>
-              </View>
-              <Feather name="chevron-right" size={18} color={theme.subtext} />
-            </TouchableOpacity>
+          <Text style={[styles.sectionHeader, { color: t.subtext }]}>Visibility</Text>
+          <View style={[styles.section, { backgroundColor: t.card }]}>
+            <ToggleRow
+              label="Private account"
+              subtitle="Only approved followers can see your posts"
+              value={privateAccount}
+              onValueChange={setPrivateAccount}
+              tint={t}
+            />
+            <ToggleRow
+              label="Show contact buttons"
+              subtitle="Display email and phone on your profile"
+              value={showContactInfo}
+              onValueChange={setShowContactInfo}
+              tint={t}
+              isLast
+            />
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -254,40 +268,69 @@ function FieldRow({
   isLast,
   multiline,
   keyboardType,
-  editable,
+  autoCapitalize,
   tint,
 }: {
   label: string;
   value: string;
-  onChangeText: (t: string) => void;
+  onChangeText: (text: string) => void;
   placeholder: string;
   isLast?: boolean;
   multiline?: boolean;
   keyboardType?: "default" | "email-address" | "phone-pad";
-  editable?: boolean;
-  tint?: { text: string; subtext: string; border: string };
+  autoCapitalize?: "none" | "sentences" | "words" | "characters";
+  tint: any;
 }) {
   return (
-    <View style={[styles.fieldRow, isLast && styles.fieldRowLast, tint && { borderBottomColor: tint.border }]}> 
-      <Text style={[styles.fieldLabel, tint && { color: tint.subtext }]}>{label}</Text>
+    <View style={[styles.fieldRow, isLast && styles.fieldRowLast, { borderBottomColor: tint.border }]}>
+      <Text style={[styles.fieldLabel, { color: tint.subtext }]}>{label}</Text>
       <TextInput
-        style={[styles.fieldInput, multiline && { minHeight: 50 }, tint && { color: tint.text }]}
+        style={[styles.fieldInput, multiline && styles.multilineInput, { color: tint.text }]}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor={tint?.subtext ?? "#636366"}
+        placeholderTextColor={tint.mutedText}
         multiline={multiline}
         keyboardType={keyboardType ?? "default"}
+        autoCapitalize={autoCapitalize}
         textAlignVertical={multiline ? "top" : "center"}
-        selectionColor={tint?.text}
-        editable={editable}
+        selectionColor={tint.accent}
+      />
+    </View>
+  );
+}
+
+function ToggleRow({ label, subtitle, value, onValueChange, tint, isLast }: {
+  label: string;
+  subtitle: string;
+  value: boolean;
+  onValueChange: (value: boolean) => void;
+  tint: any;
+  isLast?: boolean;
+}) {
+  return (
+    <View style={[styles.toggleRow, isLast && styles.fieldRowLast, { borderBottomColor: tint.border }]}>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.toggleLabel, { color: tint.text }]}>{label}</Text>
+        <Text style={[styles.toggleSubtitle, { color: tint.subtext }]}>{subtitle}</Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={(next) => {
+          Haptics.selectionAsync();
+          onValueChange(next);
+        }}
+        trackColor={{ false: tint.borderLight, true: tint.accent }}
+        thumbColor="#FFFFFF"
       />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#0A0A0A" },
+  container: { flex: 1 },
+  center: { alignItems: "center", justifyContent: "center", gap: 12 },
+  loadingText: { fontSize: 13 },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -295,101 +338,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#2C2C2E",
   },
-  cancelText: { color: "#8E8E93", fontSize: 16 },
-  headerTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
-  doneBtn: {
-    backgroundColor: "#4A6741",
-    paddingHorizontal: 16,
-    paddingVertical: 7,
-    borderRadius: 20,
-  },
-  doneBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
-  avatarSection: {
-    alignItems: "center",
-    paddingVertical: 24,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#2C2C2E",
-    marginBottom: 8,
-  },
-  avatarCircle: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
-    backgroundColor: "#8B3A8B",
-    borderWidth: 3,
-    alignItems: "center",
-    justifyContent: "center",
-    position: "relative",
-  },
-  avatarText: { color: "#FFF", fontSize: 32, fontWeight: "700" },
-  cameraOverlay: {
-    position: "absolute",
-    bottom: 2,
-    right: 2,
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: "#4A4A4C",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 2,
-    borderColor: "#0A0A0A",
-  },
-  editPhotoText: { color: "#6B7B5A", fontSize: 14, fontWeight: "600" },
-  sectionHeader: {
-    color: "#8E8E93",
-    fontSize: 12,
-    fontWeight: "600",
-    letterSpacing: 0.4,
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 6,
-    textTransform: "uppercase",
-  },
-  section: {
-    backgroundColor: "#111111",
-    marginHorizontal: 16,
-    borderRadius: 14,
-    overflow: "hidden",
-  },
-  limitHint: {
-    color: "#8E8E93",
-    fontSize: 12,
-    marginTop: 8,
-    marginHorizontal: 20,
-  },
-  fieldRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#2C2C2E",
-    gap: 12,
-    minHeight: 50,
-  },
-  fieldRowLast: {
-    borderBottomWidth: 0,
-  },
-  fieldLeft: { flex: 1 },
-  fieldLabel: {
-    color: "#8E8E93",
-    fontSize: 14,
-    width: 90,
-    flexShrink: 0,
-  },
-  fieldSubtitle: {
-    color: "#636366",
-    fontSize: 12,
-    marginTop: 2,
-  },
-  fieldInput: {
-    flex: 1,
-    color: "#FFFFFF",
-    fontSize: 14,
-    textAlign: "right",
-  },
+  cancelText: { fontSize: 16 },
+  headerTitle: { fontSize: 16, fontWeight: "700" },
+  doneBtn: { minWidth: 62, minHeight: 34, paddingHorizontal: 16, borderRadius: 18, alignItems: "center", justifyContent: "center" },
+  doneBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  disabled: { opacity: 0.55 },
+  avatarSection: { alignItems: "center", paddingVertical: 22, gap: 9, borderBottomWidth: StyleSheet.hairlineWidth },
+  avatarButton: { borderRadius: 50 },
+  avatarCircle: { width: 92, height: 92, borderRadius: 46, borderWidth: 3, alignItems: "center", justifyContent: "center" },
+  avatarImage: { width: "100%", height: "100%", borderRadius: 46 },
+  avatarText: { color: "#FFFFFF", fontSize: 31, fontWeight: "800" },
+  cameraOverlay: { position: "absolute", right: -1, bottom: -1, width: 30, height: 30, borderRadius: 15, borderWidth: 2, alignItems: "center", justifyContent: "center" },
+  editPhotoText: { fontSize: 14, fontWeight: "700" },
+  sectionHeader: { fontSize: 12, fontWeight: "700", letterSpacing: 0.45, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 7, textTransform: "uppercase" },
+  professionalCard: { marginHorizontal: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, padding: 14, flexDirection: "row", alignItems: "center", gap: 12 },
+  professionalIcon: { width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  professionalTitle: { fontSize: 14, fontWeight: "700" },
+  professionalSubtitle: { fontSize: 12, marginTop: 3 },
+  section: { marginHorizontal: 16, borderRadius: 15, overflow: "hidden" },
+  countHint: { fontSize: 11, textAlign: "right", marginHorizontal: 20, marginTop: 6 },
+  fieldRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, minHeight: 52, gap: 12 },
+  fieldRowLast: { borderBottomWidth: 0 },
+  fieldLabel: { fontSize: 14, width: 88, flexShrink: 0 },
+  fieldInput: { flex: 1, fontSize: 14, textAlign: "right", paddingVertical: 2 },
+  multilineInput: { minHeight: 58, textAlign: "left" },
+  toggleRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 13, borderBottomWidth: StyleSheet.hairlineWidth, gap: 12 },
+  toggleLabel: { fontSize: 14, fontWeight: "600" },
+  toggleSubtitle: { fontSize: 12, lineHeight: 16, marginTop: 3 },
 });

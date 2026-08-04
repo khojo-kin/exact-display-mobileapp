@@ -21,11 +21,12 @@ import { Feather, Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
+import { useAuth } from "@clerk/clerk-expo";
 import { useNotifications } from "@/hooks/useNotifications";
 import { useVideoPosts } from "@/hooks/useVideoPosts";
 import { useTheme } from "@/hooks/useTheme";
 import { supabase } from "@/lib/supabase";
-import { fetchRecentPosts } from "@/lib/posts";
+import { fetchRecentPosts, togglePostLike } from "@/lib/posts";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
 
@@ -581,6 +582,7 @@ function PostCard({
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { t } = useTheme();
+  const { userId } = useAuth();
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [followedAuthors, setFollowedAuthors] = useState<Set<string>>(new Set());
   const [sheetPost, setSheetPost] = useState<CommunityPost | null>(null);
@@ -593,7 +595,7 @@ export default function HomeScreen() {
   const bottomRefreshLockRef = useRef(false);
 
   const loadPosts = useCallback(async () => {
-    const recentPosts = await fetchRecentPosts(40);
+    const recentPosts = await fetchRecentPosts(40, userId);
     setPosts(
       recentPosts.map((post) => ({
         id: post.id,
@@ -605,14 +607,17 @@ export default function HomeScreen() {
         hasMedia: Boolean(post.mediaUrl),
         mediaUri: post.mediaUrl,
         mediaType: post.mediaType,
-        reactions: 0,
-        comments: 0,
-        liked: false,
+        reactions: post.likeCount,
+        comments: post.commentCount,
+        liked: post.liked,
         saved: false,
-        commentsPreview: [],
+        commentsPreview: post.commentsPreview.map((comment) => ({
+          author: comment.authorName,
+          text: comment.content,
+        })),
       }))
     );
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -675,8 +680,24 @@ export default function HomeScreen() {
     return () => clearTimeout(timer);
   }, []);
 
-  function handleLike(id: string) {
-    setPosts((prev) => prev.map((p) => p.id === id ? { ...p, liked: !p.liked, reactions: p.liked ? p.reactions - 1 : p.reactions + 1 } : p));
+  async function handleLike(id: string) {
+    const current = posts.find((post) => post.id === id);
+    if (!current) return;
+    if (!userId) {
+      Alert.alert("Sign in required", "Please sign in to like posts.");
+      return;
+    }
+
+    const nextLiked = !current.liked;
+    setPosts((prev) => prev.map((p) => p.id === id ? { ...p, liked: nextLiked, reactions: Math.max(0, p.reactions + (nextLiked ? 1 : -1)) } : p));
+    try {
+      const count = await togglePostLike(id, userId, current.liked);
+      setPosts((prev) => prev.map((p) => p.id === id ? { ...p, reactions: count } : p));
+    } catch (error) {
+      setPosts((prev) => prev.map((p) => p.id === id ? current : p));
+      Alert.alert("Couldn't update like", "Please check your connection and try again.");
+      console.warn("[home] failed to persist like", error);
+    }
   }
   function handleSave(id: string) {
     setPosts((prev) => prev.map((p) => p.id === id ? { ...p, saved: !p.saved } : p));

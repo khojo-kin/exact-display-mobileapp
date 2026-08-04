@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -10,6 +10,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  Image,
 } from "react-native";
 import { Feather, Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
@@ -19,12 +20,22 @@ import { useFocusEffect } from "@react-navigation/native";
 import { fetchConversationMessages, markConversationRead, sendConversationMessage, type ChatMessage } from "@/lib/chat";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/hooks/useTheme";
+import { usePresence } from "@/hooks/usePresence";
+import { useAccountPreferences } from "@/hooks/useAccountPreferences";
+import { PresenceDot } from "@/components/PresenceDot";
+import { TypingIndicator } from "@/components/TypingIndicator";
 
 const AI_CONVERSATION_IDS = ["erha-ai", "ai-assistant"];
 
 interface ChatParticipant {
   id: string;
   name: string;
+  avatarUrl?: string;
+  lastSeenAt?: string;
+}
+
+function initials(name: string) {
+  return name.split(" ").filter(Boolean).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "M";
 }
 
 function relativeClock(input: string) {
@@ -37,6 +48,8 @@ export default function DMScreen() {
   const insets = useSafeAreaInsets();
   const { userId } = useAuth();
   const { t } = useTheme();
+  const { isOnline } = usePresence();
+  const { preferences } = useAccountPreferences();
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
   const bottomPad = Platform.OS === "web" ? 8 : insets.bottom;
@@ -46,6 +59,10 @@ export default function DMScreen() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [participants, setParticipants] = useState<ChatParticipant[]>([]);
+  const [remoteTypingUserId, setRemoteTypingUserId] = useState<string | null>(null);
+  const typingChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const localTypingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteTypingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const conversationId = id ?? "";
   const isAIChat = AI_CONVERSATION_IDS.includes(conversationId);
@@ -56,6 +73,12 @@ export default function DMScreen() {
     if (others.length > 1) return `${others.length} members`;
     return "Conversation";
   }, [participants, userId]);
+
+  const otherParticipant = useMemo(
+    () => participants.find((participant) => participant.id !== userId),
+    [participants, userId]
+  );
+  const otherIsOnline = Boolean(otherParticipant && isOnline(otherParticipant.id));
 
   const load = useCallback(async () => {
     if (!conversationId) {
@@ -81,7 +104,7 @@ export default function DMScreen() {
       if (participantIds.length) {
         const profileRes = await supabase
           .from("profiles")
-          .select("id, full_name")
+          .select("id, full_name, avatar_url, last_seen_at")
           .in("id", participantIds);
         participantProfiles = profileRes.data ?? [];
       }
@@ -93,6 +116,8 @@ export default function DMScreen() {
           return {
             id: participantId,
             name: profile?.full_name ?? "Member",
+            avatarUrl: profile?.avatar_url ?? undefined,
+            lastSeenAt: profile?.last_seen_at ?? undefined,
           };
         })
       );
@@ -134,6 +159,54 @@ export default function DMScreen() {
     }, [conversationId, load])
   );
 
+  useEffect(() => {
+    if (!conversationId || !userId || !preferences.typingIndicators) {
+      setRemoteTypingUserId(null);
+      return;
+    }
+
+    const channel = supabase
+      .channel(`typing-${conversationId}`)
+      .on("broadcast", { event: "typing" }, ({ payload }) => {
+        const senderId = payload?.userId as string | undefined;
+        if (!senderId || senderId === userId) return;
+        if (remoteTypingTimer.current) clearTimeout(remoteTypingTimer.current);
+        setRemoteTypingUserId(payload?.isTyping ? senderId : null);
+        if (payload?.isTyping) {
+          remoteTypingTimer.current = setTimeout(() => setRemoteTypingUserId(null), 3500);
+        }
+      })
+      .subscribe();
+
+    typingChannelRef.current = channel;
+    return () => {
+      if (localTypingTimer.current) clearTimeout(localTypingTimer.current);
+      if (remoteTypingTimer.current) clearTimeout(remoteTypingTimer.current);
+      channel.send({ type: "broadcast", event: "typing", payload: { userId, isTyping: false } }).catch(() => undefined);
+      typingChannelRef.current = null;
+      supabase.removeChannel(channel);
+    };
+  }, [conversationId, preferences.typingIndicators, userId]);
+
+  function broadcastTyping(isTyping: boolean) {
+    if (!userId || !preferences.typingIndicators) return;
+    typingChannelRef.current?.send({
+      type: "broadcast",
+      event: "typing",
+      payload: { userId, isTyping },
+    }).catch(() => undefined);
+  }
+
+  function handleInputChange(value: string) {
+    setInput(value);
+    if (!preferences.typingIndicators) return;
+    broadcastTyping(value.trim().length > 0);
+    if (localTypingTimer.current) clearTimeout(localTypingTimer.current);
+    if (value.trim()) {
+      localTypingTimer.current = setTimeout(() => broadcastTyping(false), 1800);
+    }
+  }
+
   async function handleSend() {
     if (!userId) {
       Alert.alert("Sign in required", "Please sign in to send messages.");
@@ -150,6 +223,7 @@ export default function DMScreen() {
         content,
       });
       setInput("");
+      broadcastTyping(false);
       await load();
     } catch (sendError: any) {
       Alert.alert("Send failed", sendError?.message ?? "Please try again.");
@@ -164,10 +238,29 @@ export default function DMScreen() {
         <TouchableOpacity onPress={() => router.back()} style={styles.headerBtn}>
           <Feather name="chevron-left" size={24} color={t.text} />
         </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.headerTitle, { color: t.text }]} numberOfLines={1}>{title}</Text>
-          <Text style={[styles.headerSub, { color: t.subtext }]}>Real-time chat</Text>
-        </View>
+        <TouchableOpacity
+          style={styles.identityButton}
+          activeOpacity={0.8}
+          onPress={() => otherParticipant && router.push({ pathname: "/user-profile", params: { id: otherParticipant.id } })}
+          disabled={!otherParticipant}
+        >
+          <View style={styles.headerAvatarWrap}>
+            {otherParticipant?.avatarUrl ? (
+              <Image source={{ uri: otherParticipant.avatarUrl }} style={styles.headerAvatar} />
+            ) : (
+              <View style={[styles.headerAvatar, styles.headerAvatarFallback, { backgroundColor: t.accentDark }]}>
+                <Text style={styles.headerAvatarText}>{initials(title)}</Text>
+              </View>
+            )}
+            <View style={styles.headerPresence}><PresenceDot online={otherIsOnline} size={10} /></View>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.headerTitle, { color: t.text }]} numberOfLines={1}>{title}</Text>
+            <Text style={[styles.headerSub, { color: remoteTypingUserId ? t.accent : otherIsOnline ? "#34C759" : t.subtext }]}>
+              {remoteTypingUserId ? "Typing…" : otherIsOnline ? "Active now" : "Active recently"}
+            </Text>
+          </View>
+        </TouchableOpacity>
         {!isAIChat && (
           <>
             <TouchableOpacity
@@ -222,16 +315,22 @@ export default function DMScreen() {
           />
         )}
 
+        {remoteTypingUserId ? (
+          <View style={styles.typingRow}>
+            <TypingIndicator name={participants.find((participant) => participant.id === remoteTypingUserId)?.name} color={t.subtext} />
+          </View>
+        ) : null}
+
         <View style={[styles.inputBar, { borderTopColor: t.border, paddingBottom: bottomPad + 8 }]}> 
           <TextInput
             style={[styles.input, { color: t.text, backgroundColor: t.card, borderColor: t.border }]}
             placeholder="Type a message"
             placeholderTextColor={t.mutedText}
             value={input}
-            onChangeText={setInput}
+            onChangeText={handleInputChange}
             onSubmitEditing={handleSend}
           />
-          <TouchableOpacity style={styles.sendBtn} onPress={handleSend}>
+          <TouchableOpacity style={[styles.sendBtn, { backgroundColor: input.trim() ? t.accent : t.borderLight }]} onPress={handleSend} disabled={!input.trim()}>
             <Ionicons name="send" size={18} color="#fff" />
           </TouchableOpacity>
         </View>
@@ -250,6 +349,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerBtn: { padding: 6 },
+  identityButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: 9 },
+  headerAvatarWrap: { width: 38, height: 38, position: "relative" },
+  headerAvatar: { width: 38, height: 38, borderRadius: 19 },
+  headerAvatarFallback: { alignItems: "center", justifyContent: "center" },
+  headerAvatarText: { color: "#FFFFFF", fontSize: 13, fontWeight: "800" },
+  headerPresence: { position: "absolute", right: -5, bottom: -5 },
   headerTitle: { fontSize: 16, fontWeight: "700" },
   headerSub: { fontSize: 12, marginTop: 1 },
   centerState: { alignItems: "center", justifyContent: "center", paddingTop: 46, paddingHorizontal: 16 },
@@ -261,6 +366,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   messageTime: { fontSize: 10, marginTop: 4 },
+  typingRow: { minHeight: 38, paddingHorizontal: 14, paddingVertical: 5 },
   inputBar: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 10,

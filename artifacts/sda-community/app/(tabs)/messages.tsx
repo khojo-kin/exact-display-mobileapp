@@ -10,6 +10,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  Image,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -20,6 +21,9 @@ import { ensureDirectConversation, fetchConversations, type ConversationListItem
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/hooks/useTheme";
 import { useAI } from "@/hooks/useAI";
+import { usePresence } from "@/hooks/usePresence";
+import { useAccountPreferences } from "@/hooks/useAccountPreferences";
+import { PresenceDot } from "@/components/PresenceDot";
 
 interface DirectoryPerson {
   id: string;
@@ -53,6 +57,8 @@ export default function MessagesScreen() {
   const { userId } = useAuth();
   const { t } = useTheme();
   const { aiEnabled, setAiEnabled } = useAI();
+  const { isOnline } = usePresence();
+  const { preferences } = useAccountPreferences();
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
   const [loading, setLoading] = useState(true);
@@ -102,7 +108,17 @@ export default function MessagesScreen() {
   useFocusEffect(
     useCallback(() => {
       load();
-    }, [load])
+
+      if (!userId) return;
+      const channel = supabase
+        .channel(`inbox-${userId}`)
+        .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => load())
+        .subscribe();
+
+      return () => {
+        supabase.removeChannel(channel);
+      };
+    }, [load, userId])
   );
 
   const filteredConversations = useMemo(() => {
@@ -207,15 +223,32 @@ export default function MessagesScreen() {
               style={styles.row}
               onPress={() => router.push({ pathname: "/dm/[id]", params: { id: item.id } })}
             >
-              <View style={[styles.avatar, { backgroundColor: "#3B5BDB" }]}> 
-                <Text style={styles.avatarText}>{initials(item.title)}</Text>
+              <View style={styles.avatarWrap}>
+                {item.avatarUrl ? (
+                  <Image source={{ uri: item.avatarUrl }} style={styles.avatar} />
+                ) : (
+                  <View style={[styles.avatar, { backgroundColor: "#3B5BDB" }]}>
+                    <Text style={styles.avatarText}>{initials(item.title)}</Text>
+                  </View>
+                )}
+                <View style={styles.presenceDot}><PresenceDot online={Boolean(item.otherUserId && isOnline(item.otherUserId))} /></View>
               </View>
               <View style={{ flex: 1 }}>
                 <View style={styles.rowTop}>
-                  <Text style={[styles.rowTitle, { color: t.text }]} numberOfLines={1}>{item.title}</Text>
+                  <View style={styles.rowNameWrap}>
+                    <Text style={[styles.rowTitle, { color: t.text }]} numberOfLines={1}>{item.title}</Text>
+                    {item.otherUserId && isOnline(item.otherUserId) ? <Text style={styles.activeLabel}>Active</Text> : null}
+                  </View>
                   <Text style={[styles.rowTime, { color: t.mutedText }]}>{relativeTime(item.lastMessageAt)}</Text>
                 </View>
-                <Text style={[styles.rowBody, { color: t.subtext }]} numberOfLines={1}>{item.lastMessage}</Text>
+                <View style={styles.previewRow}>
+                  <Text style={[styles.rowBody, { color: t.subtext }]} numberOfLines={1}>
+                    {preferences.messagePreviews ? item.lastMessage : "New message"}
+                  </Text>
+                  {item.unreadCount > 0 ? (
+                    <View style={[styles.unreadBadge, { backgroundColor: t.accent }]}><Text style={styles.unreadText}>{Math.min(item.unreadCount, 99)}</Text></View>
+                  ) : null}
+                </View>
               </View>
             </TouchableOpacity>
           )}
@@ -255,10 +288,18 @@ export default function MessagesScreen() {
             }
             renderItem={({ item }) => (
               <TouchableOpacity style={styles.row} onPress={() => startDirectMessage(item)}>
-                <View style={[styles.avatar, { backgroundColor: "#6B7B5A" }]}> 
-                  <Text style={styles.avatarText}>{initials(item.name)}</Text>
+                <View style={styles.avatarWrap}>
+                  {item.avatarUrl ? <Image source={{ uri: item.avatarUrl }} style={styles.avatar} /> : (
+                    <View style={[styles.avatar, { backgroundColor: "#6B7B5A" }]}>
+                      <Text style={styles.avatarText}>{initials(item.name)}</Text>
+                    </View>
+                  )}
+                  <View style={styles.presenceDot}><PresenceDot online={isOnline(item.id)} /></View>
                 </View>
-                <Text style={[styles.rowTitle, { color: t.text }]}>{item.name}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTitle, { color: t.text }]}>{item.name}</Text>
+                  <Text style={[styles.rowBody, { color: isOnline(item.id) ? "#34C759" : t.subtext }]}>{isOnline(item.id) ? "Active now" : "Send a message"}</Text>
+                </View>
               </TouchableOpacity>
             )}
           />
@@ -329,11 +370,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  avatarWrap: { width: 42, height: 42, position: "relative" },
+  presenceDot: { position: "absolute", right: -5, bottom: -5 },
   avatarText: { color: "#fff", fontWeight: "700" },
   rowTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  rowNameWrap: { flex: 1, flexDirection: "row", alignItems: "center", gap: 7 },
   rowTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
+  activeLabel: { color: "#34C759", fontSize: 10, fontWeight: "700" },
   rowTime: { fontSize: 12 },
-  rowBody: { fontSize: 13, marginTop: 3 },
+  rowBody: { fontSize: 13, marginTop: 3, flex: 1 },
+  previewRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  unreadBadge: { minWidth: 19, height: 19, borderRadius: 10, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
+  unreadText: { color: "#FFFFFF", fontSize: 10, fontWeight: "800" },
   composeRoot: { flex: 1 },
   composeHeader: {
     paddingHorizontal: 16,
