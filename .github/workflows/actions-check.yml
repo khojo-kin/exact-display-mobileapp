@@ -1,0 +1,20 @@
+name: actions-check
+on:
+  push:
+    branches: [actions-check]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "Actions works here" && uname -a && node -v
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps:
+      - run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          node -v
+          pod --version
